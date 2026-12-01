@@ -45,6 +45,7 @@ python3 "$AMP_WATCH_ROOT/scripts/render_skill.py" \
 | Key | Meaning | Safe default |
 | --- | --- | --- |
 | `accounts` | Amp login slots that the watcher may use | `[]` |
+| `spaces` | Optional allowlisted map of space slugs to an Amp id or URL and project | `{}` |
 | `bot_logins` | Exact caller-to-account mapping | `{}` |
 | `handoff_bot` | Caller that receives delivery failures and self-registration notices | `""` |
 | `admin_callers` | Callers allowed to edit the allowlist or HOLD exemptions | `[]` |
@@ -75,6 +76,14 @@ Each permission rule uses one caller selector and an account list:
 Use `bot` for an exact name or `bot_prefix` for a prefix. Rules are evaluated in order. `allow` permits the action. `allowlist` requires a matching lane or thread id, or a self-registration reason when the account is in `selfreg_accounts`. `owner_ok_only` requires the exact value in `owner_ok`. Unknown callers and unknown modes are denied. A mapped caller cannot choose another account, including when owner approval is supplied.
 
 Leave `permissions` and `admin_callers` empty until you have reviewed the policy. The empty configuration denies starts, continues, allowlist edits, and HOLD exemption edits.
+
+Spaces are optional. Each key must be a lowercase slug using letters, digits, and hyphens; each value is an object with `id` and/or a complete `url`, plus an optional `project`. When both `id` and `url` are present, the id must match the URL's final path component. `start` and `continue` accept only a configured space slug, id, or URL, pass the canonical configured value to Amp, and add the `space:<slug>` label. `space label` and `spaces label` apply that label to an existing thread:
+
+```sh
+python3 scripts/amp_watch.py space label --thread T-... --space example-space --by example-bot [--account example-bot]
+```
+
+The label command resolves the account from explicit `--account`, the local thread record, or the caller's `bot_logins` entry. A configured administrator, local subscriber, or recorded starter may label it. It calls Amp only after those local checks pass and records a successful label in the existing search cache. `spaces list` and `spaces threads --space example-space` search labeled threads across configured accounts and are read-only; each account search requests up to 100 results. There is no spaces create operation.
 
 ## API keys and login state
 

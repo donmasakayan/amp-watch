@@ -1,5 +1,12 @@
 {
   "accounts": ["example-bot", "example-bot-2"],
+  "spaces": {
+    "example-space": {
+      "id": "example-space",
+      "url": "https://ampcode.com/spaces/example-space",
+      "project": "example-project"
+    }
+  },
   "amp_lock": "auto",
   "bot_logins": {
     "example-bot": "example-bot",

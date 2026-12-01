@@ -18,6 +18,8 @@ prompt unless a caller asks it to start or continue a thread. See the kit README
       --owner-ok is accepted only when it equals config.json "owner_ok".
       --queue = wait for the current turn to end (follow-ups, anything that can wait); --steer (alias --now) = correction/context for the work in progress.
                            A caller on a configured self-registration account may register an unlisted thread with --reason.
+  amp_watch.py space label --thread <id|url> --space <configured slug|id|url> --by <name> [--account A]
+  amp_watch.py spaces label --thread <id|url> --space <configured slug|id|url> --by <name> [--account A]
   amp_watch.py selfreg [--since 24h] [--json]               (read-only: recent self-registrations)
   amp_watch.py read --thread <id|url> [--account A]          (always allowed; amp threads markdown)
   amp_watch.py status [--json]
@@ -100,6 +102,7 @@ DEFAULT_CFG = {
     "checkpoint_s": 600,         # SQLite WAL checkpoint(TRUNCATE) period
     "log_retention_days": 30,
     "accounts": [],
+    "spaces": {},
     "roster": {},
     "bot_logins": {},
     "handoff_bot": "",
@@ -327,6 +330,97 @@ def configured_account(value, cfg=None):
     return item
 
 
+# Spaces are deliberately an allowlisted map.  A caller may use the configured
+# slug, id, or URL, but never an arbitrary Amp space value.
+SPACE_SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+SPACE_URL_RE = re.compile(r"^https?://[^/]+(?:/.*)?$", re.I)
+
+
+def _space_url_id(value):
+    """Return the final non-empty path component of an Amp space URL."""
+    try:
+        parsed = urlsplit(str(value or "").strip())
+    except ValueError:
+        return ""
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+        return ""
+    host = (parsed.hostname or "").lower()
+    parts = [part for part in parsed.path.split("/") if part]
+    if host not in {"ampcode.com", "www.ampcode.com"} or len(parts) < 2 or parts[-2].lower() not in {"space", "spaces"}:
+        return ""
+    return parts[-1]
+
+
+def _space_entry(slug_name, raw):
+    """Normalize one config entry or raise ValueError with a local-safe message."""
+    if isinstance(raw, str):
+        raw = {"url" if SPACE_URL_RE.fullmatch(raw.strip()) else "id": raw.strip()}
+    if not isinstance(raw, dict):
+        raise ValueError(f"spaces entry {slug_name!r} must be an object with id or url")
+    ident = str(raw.get("id") or "").strip()
+    url = str(raw.get("url") or "").strip()
+    project = str(raw.get("project") or "").strip()
+    if not ident and not url:
+        raise ValueError(f"spaces entry {slug_name!r} needs id or url")
+    if url and not SPACE_URL_RE.fullmatch(url):
+        raise ValueError(f"spaces entry {slug_name!r} has an invalid url")
+    url_ident = _space_url_id(url) if url else ""
+    if url and not url_ident:
+        raise ValueError(f"spaces entry {slug_name!r} has an invalid url")
+    if ident and url_ident and ident.lower() != url_ident.lower():
+        raise ValueError(f"spaces entry {slug_name!r} has mismatched id and url")
+    canonical = ident or url
+    return {"slug": slug_name, "id": ident or url_ident, "url": url, "project": project, "value": canonical,
+            "label": f"space:{slug_name}"}
+
+
+def configured_spaces(cfg=None):
+    """Return normalized configured spaces, or raise ValueError for invalid config."""
+    cfg = load_cfg() if cfg is None else cfg
+    raw = cfg.get("spaces")
+    if raw is None or raw == {}:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError("config spaces must be an object")
+    out = {}
+    for raw_slug, entry in raw.items():
+        name = str(raw_slug or "")
+        if not SPACE_SLUG_RE.fullmatch(name):
+            raise ValueError(f"invalid space slug {name!r}; use lowercase letters, digits, and hyphens")
+        if name in out:
+            raise ValueError(f"duplicate space slug {name!r}")
+        out[name] = _space_entry(name, entry)
+    return out
+
+
+def resolve_space(value, cfg=None):
+    """Resolve a CLI slug, id, or URL to one configured space."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    spaces = configured_spaces(cfg)
+    for item in spaces.values():
+        if text == item["slug"] or text == item["id"] or text == item["url"]:
+            return item
+        if item["url"] and text.rstrip("/") == item["url"].rstrip("/"):
+            return item
+        if item["id"] and _space_url_id(text).lower() == item["id"].lower():
+            return item
+    raise ValueError(f"space {text!r} is not configured")
+
+
+def space_for_arg(value, cfg=None):
+    """CLI wrapper that turns invalid space config/input into a clean refusal."""
+    try:
+        return resolve_space(value, cfg)
+    except ValueError as exc:
+        sys.exit(str(exc))
+
+
+def space_label(space):
+    return space["label"] if space else None
+
+
 class _ConfiguredAccounts:
     """Read-only compatibility view backed by the current local config.
 
@@ -405,7 +499,8 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS subs(id INTEGER PRIMARY KEY, thread_id TEXT, account TEXT, bot TEXT, bot_slug TEXT, once INTEGER DEFAULT 0,
   note TEXT, baseline_key TEXT, created_at TEXT, UNIQUE(thread_id, bot));
 CREATE TABLE IF NOT EXISTS threads(thread_id TEXT PRIMARY KEY, account TEXT, title TEXT, url TEXT, state TEXT, working INTEGER,
-  top_updated TEXT, last_activity TEXT, last_msg_id TEXT, last_eval_at REAL, last_seen REAL, last_text TEXT, errors INTEGER DEFAULT 0);
+  top_updated TEXT, last_activity TEXT, last_msg_id TEXT, last_eval_at REAL, last_seen REAL, last_text TEXT, errors INTEGER DEFAULT 0,
+  starter_bot TEXT);
 CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, key TEXT UNIQUE, thread_id TEXT, account TEXT, kind TEXT, title TEXT,
   line TEXT, last_text TEXT, source TEXT, created_at TEXT, created_ts REAL);
 CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY, event_id INTEGER, bot TEXT, thread_id TEXT, status TEXT, wake_id TEXT,
@@ -435,7 +530,7 @@ def db():
         # Nov 23 stall detection: goal / per-sub stall threshold / explicit close on subs; archived flag on threads.
         # Old rows migrate as: no goal, default threshold, open (closed_at NULL), not archived (until the next export says so).
         for tbl, col, typ in (("subs", "goal", "TEXT"), ("subs", "stall_min", "INTEGER"), ("subs", "closed_at", "TEXT"), ("subs", "closed_reason", "TEXT"),
-                              ("subs", "bot_slug", "TEXT"), ("threads", "archived", "INTEGER"),
+                              ("subs", "bot_slug", "TEXT"), ("threads", "archived", "INTEGER"), ("threads", "starter_bot", "TEXT"),
                               # Nov 24 perf: export size/duration (giant lane) + `threads list` fingerprint and last cheap check (idle skip)
                               ("threads", "nmsgs", "INTEGER"), ("threads", "export_ms", "INTEGER"), ("threads", "list_fp", "TEXT"),
                               ("threads", "list_fp_ts", "REAL"), ("threads", "last_check_at", "REAL")):
@@ -798,6 +893,27 @@ def admin_caller(by, cfg=None):
     return slug(by) in admins
 
 
+def space_label_permission(by, tid=None, action="continue", cfg=None):
+    """Return whether *by* may add a configured space label to a local thread.
+
+    Administrators may label any thread.  Other callers may label threads they
+    started or locally subscribe to.  A starter is recorded when ``start``
+    finishes, so a later label operation does not trust a caller supplied note.
+    """
+    if admin_caller(by, cfg):
+        return True, "configured administrator"
+    if action == "start":
+        return True, "starter owner"
+    if tid:
+        rows = db().execute("SELECT bot, bot_slug FROM subs WHERE thread_id=?", (tid,)).fetchall()
+        if any(slug(row["bot_slug"] or row["bot"]) == slug(by) for row in rows):
+            return True, "local subscribed owner"
+        row = db().execute("SELECT 1 FROM threads WHERE thread_id=? AND starter_bot=? LIMIT 1", (tid, slug(by))).fetchone()
+        if row:
+            return True, "recorded starter owner"
+    return False, "space labels require a configured administrator or the local subscribed/starter owner"
+
+
 def _permission_rule_matches(rule, by):
     name = slug(by)
     exact = slug(rule.get("bot"))
@@ -976,6 +1092,182 @@ def cmd_list(a):
         print(f"{r['bot']:<26} {r['account']:<8} {r['thread_id']} {('working' if r['working'] else (r['state'] or '?')):<9} {op:<8} "
               f"{(_fmt_age(age) if age is not None else '?'):>6} {trim(r['title'] or '', 50)}" + (" [once]" if r["once"] else "")
               + (f" goal={trim(r['goal'], 40)!r}" if r["goal"] else ""))
+
+
+# ---------------------------------------------------------------- spaces
+SPACE_SEARCH_LIMIT = 100
+
+
+def _space_search_rows(value):
+    """Extract thread rows from the JSON shapes emitted by Amp CLI versions."""
+    if isinstance(value, list):
+        return value
+    if not isinstance(value, dict):
+        return []
+    for key in ("threads", "results", "items", "data"):
+        rows = value.get(key)
+        if isinstance(rows, list):
+            return rows
+    return []
+
+
+def _space_thread(row, account, bot=None):
+    if not isinstance(row, dict):
+        return None
+    nested = row.get("thread")
+    if isinstance(nested, dict):
+        row = {**nested, **{k: v for k, v in row.items() if k != "thread"}}
+    tid = row.get("id") or row.get("threadId") or row.get("thread_id") or row.get("thread")
+    if not tid:
+        return None
+    tid = str(tid)
+    title = row.get("title") or row.get("name") or ""
+    updated = row.get("updated") or row.get("updatedAt") or row.get("lastUpdated") or row.get("modifiedAt") or ""
+    url = row.get("url") or row.get("threadUrl") or f"https://ampcode.com/threads/{tid}"
+    metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+    owner = row.get("ownerBot") or row.get("owner_bot") or row.get("bot") or row.get("owner") or metadata.get("ownerBot") or metadata.get("owner") or bot or ""
+    if isinstance(owner, dict):
+        owner = owner.get("name") or owner.get("label") or owner.get("bot") or owner.get("id") or ""
+    return {"id": tid, "title": str(title), "updated": str(updated), "url": str(url), "owner_bot": str(owner), "account": account}
+
+
+def _space_cache_path():
+    return p("space-search-cache.json")
+
+
+def _load_space_cache():
+    value = jload(_space_cache_path(), {})
+    return value if isinstance(value, dict) else {}
+
+
+def _save_space_cache(value):
+    try:
+        os.makedirs(STATE, exist_ok=True)
+        jsave(_space_cache_path(), value)
+    except OSError:
+        pass
+
+
+def _record_space_cache(space, account, tid):
+    """Keep a successful local label in the existing search cache."""
+    cache = _load_space_cache()
+    entry = cache.get(space["slug"])
+    legacy_rows = entry if isinstance(entry, list) else None
+    if not isinstance(entry, dict):
+        entry = {}
+    accounts = entry.get("accounts")
+    if not isinstance(accounts, dict):
+        accounts = {}
+    rows = accounts.get(account_slug(account))
+    if not isinstance(rows, list):
+        rows = legacy_rows or []
+    if not any(isinstance(row, dict) and row.get("id") == tid for row in rows):
+        rows.append({"id": tid, "title": "", "updated": iso(), "url": f"https://ampcode.com/threads/{tid}", "owner_bot": ""})
+    accounts[account_slug(account)] = rows
+    entry["accounts"] = accounts
+    cache[space["slug"]] = entry
+    _save_space_cache(cache)
+
+
+def space_search(space, account=None, cfg=None):
+    """Search one configured space across selected accounts, with cache fallback on failure."""
+    cfg = load_cfg() if cfg is None else cfg
+    accts = [configured_account(account, cfg)] if account else cfg_accounts(cfg)
+    for acct in accts:
+        if account_slug(acct) not in {account_slug(x) for x in cfg_accounts(cfg)}:
+            raise ValueError(f"{acct} is not a configured account")
+    rows, errors, cache, by_account = [], [], _load_space_cache(), {}
+    cache_key = space["slug"]
+    cached_entry = cache.get(cache_key)
+    if isinstance(cached_entry, dict) and isinstance(cached_entry.get("accounts"), dict):
+        cached_by_account = cached_entry["accounts"]
+    else:
+        cached_by_account = {}
+    for acct in accts:
+        query = f"label:{space['label']}"
+        rc, out, err = amp(acct, ["threads", "search", query, "--json", "--limit", str(SPACE_SEARCH_LIMIT)], timeout=90)
+        if rc != 0:
+            errors.append((acct, (err or out or f"rc={rc}").strip()[:200])); continue
+        try:
+            decoded = json.loads(out)
+            found = [_space_thread(item, acct) for item in _space_search_rows(decoded)]
+            by_account[account_slug(acct)] = [item for item in found if item]
+            rows.extend(by_account[account_slug(acct)])
+        except (ValueError, TypeError) as exc:
+            errors.append((acct, f"bad json: {exc}"))
+    if not errors:
+        cache[cache_key] = {"accounts": by_account}
+        _save_space_cache(cache)
+    else:
+        # Search remains authoritative. Cache is consulted only for accounts
+        # whose search failed, and only when no current row has that id.
+        legacy_cached = cached_entry if isinstance(cached_entry, list) and len(accts) == 1 else []
+        known = {r["id"] for r in rows}
+        for failed_acct, _detail in errors:
+            cached = cached_by_account.get(account_slug(failed_acct), legacy_cached)
+            if not isinstance(cached, list):
+                continue
+            for item in cached:
+                normalized = _space_thread(item, failed_acct) if isinstance(item, dict) else None
+                if normalized and normalized["id"] not in known:
+                    rows.append(normalized); known.add(normalized["id"])
+    dedup = {}
+    for row in rows:
+        old = dedup.get(row["id"])
+        if old is None or (row.get("updated") or "") > (old.get("updated") or ""):
+            dedup[row["id"]] = row
+    return list(dedup.values()), errors
+
+
+def _space_display_rows(rows):
+    return [{k: row.get(k, "") for k in ("title", "id", "updated", "url", "owner_bot")} for row in rows]
+
+
+def cmd_spaces(a):
+    cfg = load_cfg()
+    try:
+        spaces = configured_spaces(cfg)
+    except ValueError as exc:
+        sys.exit(str(exc))
+    action = getattr(a, "action", "list") or "list"
+    if action == "label":
+        return cmd_space_label(a)
+    if action == "threads":
+        requested = getattr(a, "space", None) or getattr(a, "target", None)
+        if not requested:
+            sys.exit("spaces threads needs --space <configured slug, id, or URL>")
+        space = space_for_arg(requested, cfg)
+        try:
+            rows, errors = space_search(space, getattr(a, "account", None), cfg)
+        except ValueError as exc:
+            sys.exit(str(exc))
+        if errors and not rows:
+            sys.exit("space search failed: " + "; ".join(f"{acct}: {detail}" for acct, detail in errors))
+        if getattr(a, "json", False):
+            print(json.dumps(_space_display_rows(rows), indent=1, ensure_ascii=False)); return
+        for row in rows:
+            print(f"{row['title'] or '(untitled)'}\t{row['id']}\t{row['updated']}\t{row['url']}\t{row['owner_bot']}")
+        return
+    if action != "list":
+        sys.exit(f"unknown spaces action {action!r}")
+    selected = spaces.values()
+    if getattr(a, "space", None):
+        selected = [space_for_arg(a.space, cfg)]
+    output = []
+    for space in selected:
+        try:
+            rows, errors = space_search(space, getattr(a, "account", None), cfg)
+        except ValueError as exc:
+            sys.exit(str(exc))
+        output.append({"slug": space["slug"], "id": space["id"], "url": space["url"], "project": space["project"],
+                       "count": len(rows), "search_errors": [detail for _, detail in errors]})
+    if getattr(a, "json", False):
+        print(json.dumps(output, indent=1, ensure_ascii=False)); return
+    if not output:
+        print("no configured spaces"); return
+    for item in output:
+        suffix = " (search fallback)" if item["search_errors"] else ""
+        print(f"{item['slug']}: {item['count']} thread(s){suffix}")
 
 
 # ---------------------------------------------------------------- events / outbox
@@ -2270,6 +2562,11 @@ def cmd_start(a):
         sys.exit("need --account, or a bot_logins entry in config.json for --by")
     if mapped and a.account and account_slug(a.account) != account_slug(mapped):
         refuse(a.by, "start", a.account, f"{a.by} may only use the {mapped} account")
+    space = space_for_arg(getattr(a, "space", None)) if getattr(a, "space", None) else None
+    if space:
+        allowed, why_space = space_label_permission(a.by, action="start")
+        if not allowed:
+            refuse(a.by, "start", acct, why_space)
     title = a.title or trim(msg, 50)
     prefix = title_prefix_for(a.by, acct)
     if "🤖" not in title: title = f"🤖 {prefix} {title}".strip()
@@ -2292,16 +2589,28 @@ def cmd_start(a):
             sys.exit(f"model {model!r} is not in allowed_models")
         if model: args += ["--model", model]
     if getattr(a, "effort", None): args += ["--effort", a.effort]
-    for lb in getattr(a, "label", None) or []: args += ["-l", lb]
+    labels = list(getattr(a, "label", None) or [])
+    if space:
+        args += ["--space", space["value"]]
+        if space["label"] not in labels:
+            labels.append(space["label"])
+    if getattr(a, "project", None):
+        args += ["--project", a.project]
+    elif space and space["project"]:
+        args += ["--project", space["project"]]
+    for lb in labels: args += ["-l", lb]
     cwd = getattr(a, "dir", None) or "/tmp"
     if a.local:
-        rc, out, err = amp(acct, ["threads", "new"], cwd=cwd)
+        new_args = ["threads", "new"] + (["--space", space["value"]] if space else [])
+        rc, out, err = amp(acct, new_args, cwd=cwd)
         tid = parse_tid(out + err)
         logf = p(f"run-{tid}.log")
-        spawn_locked(acct, [AMP_BIN, "threads", "continue", tid, "--no-archive-after-execute", "-x", msg], op="local-run",
+        continue_args = [AMP_BIN, "threads", "continue", tid, "--no-archive-after-execute"]
+        if space: continue_args += ["--space", space["value"], "-l", space["label"]]
+        continue_args += ["-x", msg]
+        spawn_locked(acct, continue_args, op="local-run",
                      ready=lambda pr: os.path.getsize(logf) > 0, cwd=cwd, stdout=open(logf, "w"), stderr=subprocess.STDOUT, start_new_session=True)
     else:
-        if a.project: args += ["--project", a.project]
         prov = (a.orb_provider or (load_cfg().get("orb_provider") or "").strip() or None)
         if prov: args += ["--orb-provider", prov]
         else:
@@ -2319,6 +2628,7 @@ def cmd_start(a):
             jsave(p("allowlist.json"), al)
     vis_ok, vis_detail = ensure_workspace_visibility(acct, tid)
     subscribe_after(tid, acct, a.by, a.note or "started by " + a.by)
+    record_thread_starter(tid, a.by)
     log("start", by=a.by, account=acct, thread=tid, title=title, executor="local" if a.local else "orb",
         visibility_ok=vis_ok, visibility=vis_detail)
     print(f"started {tid} https://ampcode.com/threads/{tid} on {acct}; {a.by} is subscribed")
@@ -2368,6 +2678,11 @@ def subscribe_after(tid, acct, by, note):
     # immediate=False: start/continue just sent a prompt, so a still-'finished' export is the OLD turn; never wake on it
     ns = argparse.Namespace(thread=tid, by=by, account=acct, once=False, note=note, goal=None, stall_minutes=None, immediate=False)
     cmd_subscribe(ns)
+
+
+def record_thread_starter(tid, by):
+    """Record the caller that started a thread for later local label checks."""
+    db().execute("UPDATE threads SET starter_bot=? WHERE thread_id=?", (slug(by), tid))
 
 
 # ---------------------------------------------------------------- send-now
@@ -2526,13 +2841,83 @@ def send_choice(a):
     return "steer" if steer else "queue"
 
 
+def apply_space_label(acct, tid, space, timeout=60):
+    """Attach a space label after a send-now observer has acted."""
+    if not space:
+        return True, ""
+    rc, out, err = amp(acct, ["threads", "label", tid, space["label"]], timeout=timeout)
+    if rc != 0:
+        detail = scrub(err or out or f"rc={rc}", 200)
+        log("space_label_failed", level="warn", account=acct, thread=tid, label=space["label"], detail=detail)
+        return False, detail
+    _record_space_cache(space, acct, tid)
+    return True, ""
+
+
+def _space_label_account(tid, by, requested=None, cfg=None):
+    """Resolve a label account locally in explicit, known-thread, mapped order."""
+    cfg = load_cfg() if cfg is None else cfg
+    configured = cfg_accounts(cfg)
+    configured_keys = {account_slug(value) for value in configured}
+    if requested:
+        acct = configured_account(requested, cfg)
+        if account_slug(acct) not in configured_keys:
+            return None, f"{requested} is not a configured account"
+    else:
+        known = find_account(tid)
+        if known:
+            acct = configured_account(known, cfg)
+            if account_slug(acct) not in configured_keys:
+                return None, f"known account {known} is not configured"
+        else:
+            mapped = bot_login(by, cfg)
+            if not mapped:
+                return None, "need --account, a known thread account, or a bot_logins entry for --by"
+            acct = configured_account(mapped, cfg)
+            if account_slug(acct) not in configured_keys:
+                return None, f"mapped account {mapped} is not configured"
+    mapped = bot_login(by, cfg)
+    if mapped and account_slug(acct) != account_slug(mapped):
+        return None, f"{by} may only use the {mapped} account"
+    return acct, None
+
+
+def cmd_space_label(a):
+    """Apply one configured space label after local permission checks."""
+    if not getattr(a, "thread", None) or not getattr(a, "space", None) or not getattr(a, "by", None):
+        sys.exit("space label needs --thread, --space, and --by")
+    cfg = load_cfg()
+    tid = parse_tid(a.thread)
+    space = space_for_arg(a.space, cfg)
+    acct, account_error = _space_label_account(tid, a.by, getattr(a, "account", None), cfg)
+    if account_error:
+        refuse(a.by, "space label", acct or getattr(a, "account", None) or "<account>", account_error, thread=tid)
+    allowed, why = space_label_permission(a.by, tid=tid, action="label", cfg=cfg)
+    if not allowed:
+        refuse(a.by, "space label", acct, why, thread=tid)
+    labeled, detail = apply_space_label(acct, tid, space)
+    if not labeled:
+        sys.exit(f"space label failed for {tid} on {acct}: {detail}")
+    log("space_label", by=a.by, account=acct, thread=tid, label=space["label"], why=why)
+    print(f"labeled {tid} on {acct} with {space['label']}")
+
+
 def cmd_continue(a):
     choice = send_choice(a)
     tid = parse_tid(a.thread)
     enforce_mapped_login(a.by, getattr(a, "account", None), "continue")
     acct = configured_account(a.account or find_account(tid))
     enforce_mapped_login(a.by, acct, "continue")
-    if acct:
+    space = space_for_arg(getattr(a, "space", None)) if getattr(a, "space", None) else None
+    if space:
+        allowed, why_space = space_label_permission(a.by, tid=tid, action="continue")
+        if not allowed:
+            refuse(a.by, "continue", acct or "<account>", why_space, thread=tid)
+    # Dry-run is a local policy check. It must never snapshot or probe account
+    # discovery, since both paths invoke Amp when an account is unavailable.
+    if getattr(a, "dry_run", False):
+        s = {"tid": tid, "title": tid, "state": "unknown", "executor": ""}
+    elif acct:
         s = snapshot(acct, tid)
         if "error" in s:
             error = str(s.get("error") or "unknown error").strip()[:200]
@@ -2555,10 +2940,26 @@ def cmd_continue(a):
     now = choice == "steer"
     mode, mode_why = sendnow_plan(load_cfg(), s) if now else ("", "")
     if getattr(a, "dry_run", False):
+        if s["state"] == "unknown":
+            # The dry-run path intentionally has no Amp snapshot. Keep the
+            # report useful by spelling out both possible immediate outcomes
+            # while making the unavailable state explicit.
+            if now:
+                dry_send = "SEND NOW (steer); send immediately (thread idle)"
+                dry_reason = "thread state unavailable during local dry-run"
+            else:
+                dry_send = "queued until the current turn ends"
+                dry_reason = "thread state unavailable during local dry-run"
+        elif now:
+            dry_send = "SEND NOW (steer)" if mode == "steer" else ("send immediately (thread idle)" if mode == "idle" else "fall back to QUEUE")
+            dry_reason = mode_why
+        else:
+            dry_send = "queued until the current turn ends" if s["state"] == "working" else "sent immediately (thread idle)"
+            dry_reason = ""
         print(f"DRY RUN continue {tid} on {acct} ({trim(s['title'], 60)!r}, {s['state']}): allowed ({why}). "
               + ("Would self-register it, log it, and queue an FYI to the configured handoff caller. " if selfreg else "")
-              + (f"--steer: would {'SEND NOW (steer)' if mode == 'steer' else ('send immediately (thread idle)' if mode == 'idle' else 'fall back to QUEUE')}: {mode_why}. " if now
-                 else f"--queue: {'queued until the current turn ends' if s['state'] == 'working' else 'sent immediately (thread idle)'}. ")
+              + (f"--steer: would {dry_send}: {dry_reason}. " if now
+                 else f"--queue: {dry_send}. {dry_reason + '. ' if dry_reason else ''}")
               + "Nothing continued, nothing written."); return
     if selfreg: self_register(tid, a.by, acct, "continue", a.reason, title=s["title"])
     log("access_ok", by=a.by, action="continue", account=acct, why=why, owner_ok=bool(owner_ok_match(approval)), thread=tid, send_choice=choice)
@@ -2575,9 +2976,15 @@ def cmd_continue(a):
             mode, mode_why = "queued-fallback", "send-now could not start (" + r["detail"] + "); fell back to queue"
         else:
             sn = r
+            if space:
+                labeled, label_detail = apply_space_label(acct, tid, space)
+                if not labeled:
+                    print(f"WARNING: message sent but could not apply {space['label']} to {tid}: {label_detail}", file=sys.stderr)
     if sn is None:
-        if a.local: args = ["threads", "continue", tid, "--no-archive-after-execute", "-x", msg]
-        else: args = ["threads", "continue", tid, "--no-archive-after-execute", "-ox", msg]
+        if a.local: args = ["threads", "continue", tid, "--no-archive-after-execute"]
+        else: args = ["threads", "continue", tid, "--no-archive-after-execute"]
+        if space: args += ["--space", space["value"], "-l", space["label"]]
+        args += ["-x", msg] if a.local else ["-ox", msg]
         rc, out, err = amp(acct, args, timeout=180)
         if rc != 0: sys.exit(f"amp continue failed rc={rc}: {(err or out).strip()[:300]}")
     subscribe_after(tid, acct, a.by, "continued by " + a.by)
@@ -2972,12 +3379,22 @@ def main():
         if n == "start":
             s.add_argument("--account"); s.add_argument("--title"); s.add_argument("--mode"); s.add_argument("--model")
             s.add_argument("--effort"); s.add_argument("--project"); s.add_argument("--orb-provider"); s.add_argument("--dir"); s.add_argument("--label", action="append")
+            s.add_argument("--space", help="configured space slug, id, or URL")
         else:
-            s.add_argument("--thread", required=True); s.add_argument("--account")
+            s.add_argument("--thread", required=True); s.add_argument("--account"); s.add_argument("--space", help="configured space slug, id, or URL")
     s = add("read"); s.add_argument("--thread", required=True); s.add_argument("--by", help="when set, read only that caller's mapped account")
     s.add_argument("--account")
     s = add("status"); s.add_argument("--json", action="store_true")
     s = add("inbox"); s.add_argument("--by", required=True); s.add_argument("--ack", action="store_true")
+    for command in ("spaces", "space"):
+        s = add(command, help="configured space searches and labels")
+        s.add_argument("action", nargs="?", choices=("list", "threads", "label"), default="list")
+        s.add_argument("target", nargs="?", help="space slug, id, or URL (threads action)")
+        s.add_argument("--space", help="configured space slug, id, or URL (required for threads)")
+        s.add_argument("--thread", help="thread id or URL (required for label)")
+        s.add_argument("--by", help="caller label (required for label)")
+        s.add_argument("--account", help="search or label only this configured account")
+        s.add_argument("--json", action="store_true")
     s = add("allowlist"); s.add_argument("sub", nargs="?", default="show", choices=["show", "add-thread", "add-lane", "remove-thread", "remove-lane"]); s.add_argument("arg", nargs="?")
     s.add_argument("--note", help="add-thread: who approved it and why (kept in thread_notes)")
     s.add_argument("--name"); s.add_argument("--keyword", action="append"); s.add_argument("--lane")
@@ -3007,6 +3424,7 @@ def main():
     if a.cmd == "login-alert-sweep":
         r = login_alert_sweep(); print(json.dumps(r) if r else "no login alerts"); return
     fn = {"hold": cmd_hold, "release": cmd_release, "exempt": cmd_exempt, "subscribe": cmd_subscribe, "unsubscribe": cmd_unsubscribe, "list": cmd_list, "start": cmd_start, "continue": cmd_continue,
+          "spaces": cmd_spaces, "space": cmd_spaces,
           "read": cmd_read, "status": cmd_status, "idle": cmd_idle, "stalled": cmd_stalled, "resolve": cmd_resolve, "done": cmd_done, "inbox": cmd_inbox, "allowlist": cmd_allowlist, "once": cmd_once, "bots": cmd_bots, "report": cmd_report, "register-bot": cmd_register_bot, "set-api-key": cmd_set_api_key, "selfreg": cmd_selfreg}[a.cmd]
     fn(a)
 

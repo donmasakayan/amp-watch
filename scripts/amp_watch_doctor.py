@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 
 ACCOUNT_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+SPACE_SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
 PLACEHOLDER_RE = re.compile(r"(?:<[^>]+>|example|placeholder|00000000-0000-4000-8000-0000000000xx)", re.I)
 
@@ -179,8 +180,56 @@ class Doctor:
         if not isinstance(value.get("policy"), dict):
             self.broken("config policy must be an object", "add the policy object from config/config.example.json")
 
+        self.check_spaces(value.get("spaces"))
+
         if roster and logins:
             self.line("OK", "configured caller UUIDs and login mappings are present")
+
+    @staticmethod
+    def space_url_id(value: object) -> str:
+        if not isinstance(value, str):
+            return ""
+        try:
+            parsed = urlsplit(value.strip())
+        except ValueError:
+            return ""
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+            return ""
+        host = (parsed.hostname or "").lower()
+        parts = [part for part in parsed.path.split("/") if part]
+        if host not in {"ampcode.com", "www.ampcode.com"}:
+            return ""
+        if len(parts) < 2 or parts[-2].lower() not in {"space", "spaces"}:
+            return ""
+        return parts[-1]
+
+    def check_spaces(self, value: object) -> None:
+        """Validate optional spaces without making an empty/missing map required."""
+        if value is None or value == {}:
+            return
+        if not isinstance(value, dict):
+            self.broken("config field spaces must be an object", "edit config.json and set spaces to a JSON object")
+            return
+        for raw_slug, raw_entry in value.items():
+            name = str(raw_slug or "")
+            if not SPACE_SLUG_RE.fullmatch(name):
+                self.broken(f"config space slug {name!r} is invalid", "use lowercase letters, digits, and hyphens for space slugs")
+                continue
+            if isinstance(raw_entry, str):
+                raw_entry = {"url" if raw_entry.strip().lower().startswith(("http://", "https://")) else "id": raw_entry.strip()}
+            if not isinstance(raw_entry, dict):
+                self.broken(f"config space {name} must be an object with id or url", "edit spaces entries to include id or url")
+                continue
+            ident = str(raw_entry.get("id") or "").strip()
+            url = str(raw_entry.get("url") or "").strip()
+            if not ident and not url:
+                self.broken(f"config space {name} needs id or url", "edit the space entry to include id or url")
+                continue
+            url_ident = self.space_url_id(url) if url else ""
+            if url and not url_ident:
+                self.broken(f"config space {name} has an invalid url", "use a complete http(s) space URL")
+            if ident and url_ident and ident.lower() != url_ident.lower():
+                self.broken(f"config space {name} has mismatched id and url", "make the id match the final URL path component")
 
     def check_allowlist(self) -> None:
         allowlist_path = self.state / "allowlist.json"

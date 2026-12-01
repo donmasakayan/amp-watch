@@ -20,6 +20,7 @@ Before this release, policy came from fixed account names, fixed caller names, a
 | Pinned model | `allowed_models` and optional `default_model` |
 | Database pass-through | `policy.child_env_keep`, read-only names only |
 | Amp call serialization | Top-level `amp_lock`, default `"auto"` |
+| Optional Amp spaces | `spaces`, a lowercase slug map to configured id/URL and optional project |
 
 Each permission entry has `bot` or `bot_prefix`, an `accounts` list, and a `mode`. Valid modes are `allow`, `allowlist`, and `owner_ok_only`. The watcher evaluates entries in order. Unknown callers and unknown modes fail closed.
 
@@ -63,6 +64,8 @@ The old-to-new key mapping is: account roster → `accounts`; caller login mappi
 The old `policy.selfreg_min_reason12` and top-level `selfreg_min_reason12` settings remain accepted as deprecated aliases. Their boolean values map to integer `selfreg_min_reason_chars` values (`true` becomes `12`, `false` becomes `0`). The new setting is an integer and defaults to `12`.
 
 The old top-level `model` key remains accepted as a deprecated alias for `default_model` and emits a warning. New configurations should leave `default_model` empty unless the account permits an explicit model; `allowed_models` restricts both CLI and configured choices. Caller identities use one slug for case, spaces, underscores, and hyphens across mappings, permissions, exemptions, and subscriptions.
+
+The optional `spaces` map is validated locally. Missing or empty `spaces` is valid. A space entry must contain an id or URL; if both are present, the id must match the URL's final path component. `start --space` and `continue --space` resolve only configured slugs, ids, or URLs, pass the configured canonical value to Amp, and add a `space:<slug>` label. Use `space label` or `spaces label` with `--thread`, `--space`, and `--by` to label an existing thread. The command accepts an optional `--account`, otherwise it uses the local thread account and then the caller's `bot_logins` mapping. A configured administrator, local subscriber, or recorded starter may label a thread. Use read-only `spaces list` for counts or `spaces threads --space example-space` for labeled thread rows; each account search requests up to 100 results. Spaces are never created by Amp Watch.
 
 The old template filenames are removed. Copy `config/config.example.json` and `config/allowlist.example.json` into the ignored runtime directory.
 

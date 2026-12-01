@@ -12,6 +12,7 @@ EXPECTED_NEW_SCRIPTS = {
     "scripts/amp_watch_doctor.py",
     "scripts/amp_watch_doctor.sh",
     "scripts/amp_watch_doctor_unittest.py",
+    "scripts/amp_watch_spaces_unittest.py",
 }
 
 

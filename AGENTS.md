@@ -147,3 +147,7 @@
    - A webhook wake never starts or continues work automatically.
    - Keep secrets out of prompts, logs, messages, and results.
    - Report a plain result to the named recipient and acknowledge each handled inbox item.
+
+10. Optional configured spaces.
+
+   The `spaces` map may be empty or absent. When used, each key is a lowercase `example-space` style slug mapped to an Amp `id` or complete `url`, with an optional `project`; an entry containing both must have matching id and URL path. `start --space` and `continue --space` accept only configured slugs, ids, or URLs, pass the configured value to Amp, and add the `space:<slug>` label. `space label` and `spaces label` apply an existing thread label with required `--thread`, `--space`, and `--by`, plus optional `--account`. They resolve the account from explicit input, the local thread record, or `bot_logins`; only a configured administrator, local subscriber, or recorded starter may label. `spaces list` reports counts from label search, and `spaces threads --space example-space` prints labeled thread rows; those searches are read-only. Amp Watch never creates spaces. A send-now observer receives no space argument and no dummy prompt; its thread receives the space label in a separate operation.

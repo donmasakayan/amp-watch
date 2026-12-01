@@ -1,0 +1,49 @@
+# Amp watch skill
+
+Use this template to create a local skill for one configured caller.
+
+Replace every placeholder before installing the file:
+
+- `BOT_NAME`: caller name used by `--by`.
+- `ROOT`: absolute path to the kit root, usually from `AMP_WATCH_ROOT`.
+- `LOGIN_SLOT`: account name from `accounts` and `bot_logins`.
+- `OWNER_LABEL`: value of `owner_label`.
+- `HANDOFF_BOT`: value of `handoff_bot`, if set.
+
+## Read a wake
+
+```sh
+python3 ROOT/scripts/amp_watch.py inbox --by 'BOT_NAME'
+```
+
+Read the thread before acting. A wake is an event record, not an approval.
+
+## Start a thread
+
+```sh
+python3 ROOT/scripts/amp_watch.py start --by 'BOT_NAME' --account 'LOGIN_SLOT' \
+  --prompt-file PROMPT_FILE --title 'TITLE' --reason 'REASON'
+```
+
+The configured permission rule decides whether the command can run. A self-registration reason must contain at least 12 characters when the policy enables that check.
+
+## Continue a thread
+
+Choose one delivery mode for every continue command:
+
+```sh
+python3 ROOT/scripts/amp_watch.py continue --by 'BOT_NAME' --thread THREAD_ID \
+  --prompt-file PROMPT_FILE --queue
+```
+
+Use `--steer` when the message changes work in progress. Use `--queue` for a follow-up that can wait.
+
+## Resolve a stall
+
+Choose one action for each stalled item. Continue the thread, archive it and resolve it, report the blocker to `OWNER_LABEL`, or close the follow with a reason.
+
+```sh
+python3 ROOT/scripts/amp_watch.py resolve --thread THREAD_ID --by 'BOT_NAME' --as blocker --text 'BLOCKER'
+```
+
+If the wake cannot reach `BOT_NAME`, the watcher sends one handoff to `HANDOFF_BOT` when configured.

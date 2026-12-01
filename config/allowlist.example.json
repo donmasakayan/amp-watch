@@ -1,0 +1,5 @@
+{
+  "note": "Start with no lanes or thread ids. Add an entry only after the configured policy permits it.",
+  "lanes": [],
+  "thread_ids": []
+}

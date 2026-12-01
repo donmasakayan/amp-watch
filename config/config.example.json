@@ -1,0 +1,43 @@
+{
+  "accounts": ["example-bot", "example-bot-2"],
+  "amp_lock": "auto",
+  "bot_logins": {
+    "example-bot": "example-bot",
+    "example-bot-2": "example-bot-2"
+  },
+  "handoff_bot": "",
+  "admin_callers": [],
+  "permissions": [],
+  "owner_ok": "",
+  "owner_label": "owner",
+  "account_emails": {
+    "example-bot": "bot-a@example.com"
+  },
+  "timezone": "UTC",
+  "selfreg_accounts": [],
+  "orb_provider": "",
+  "title_prefixes": {},
+  "allowed_models": [],
+  "default_model": "",
+  "policy": {
+    "require_send_choice": true,
+    "send_now_enabled": false,
+    "selfreg_min_reason_chars": 12,
+    "live_tests_require_owner_ok": true,
+    "hold_exemptions_require_owner": true,
+    "child_env_keep": []
+  },
+  "roster": {
+    "example-bot": "00000000-0000-4000-8000-0000000000xx",
+    "example-bot-2": "00000000-0000-4000-8000-0000000000xx",
+    "owner": "00000000-0000-4000-8000-0000000000xx"
+  },
+  "batch_window_s": 30,
+  "min_wake_gap_s": 60,
+  "flap_gap_s": 120,
+  "stall_min": 20,
+  "stall_enabled": true,
+  "stall_bots": "*",
+  "subscribe_wake_enabled": true,
+  "send_now_timeout_s": 60
+}

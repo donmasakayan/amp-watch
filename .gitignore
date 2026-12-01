@@ -1,0 +1,31 @@
+# Real runtime config (examples stay tracked)
+config.json
+**/config.json
+!config/config.example.json
+!config/allowlist.example.json
+
+# Amp login/credential trees. The bundled sendnow plugin under
+# scripts/amp_sendnow/.amp/ must remain tracked.
+.amp/
+!scripts/amp_sendnow/.amp/
+!scripts/amp_sendnow/.amp/plugins/
+!scripts/amp_sendnow/.amp/plugins/**
+
+# Watcher state, logs, caches, local secrets
+state/
+state/amp-watch/config.json
+.implementation-status.txt
+*.log
+__pycache__/
+*.pyc
+secrets
+secrets/
+*.secret
+.amp-api-keys.local.json
+.webhook-keys.local.json
+webhook-keys.json
+
+# Offline test and validation scratch
+scripts/aw-ut-*/
+.final-validation.txt
+.amp-watch-main.out

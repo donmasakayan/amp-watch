@@ -76,6 +76,15 @@ check("key file is mode 600 and the value is not printed",
       stat.S_IMODE(os.stat(mw.LOCAL_KEYS_FILE).st_mode) == 0o600 and KEY not in out and KEY not in msg)
 check("no temp files left after success", not any(n.startswith("webhooks.json.tmp") or n.endswith(".tmp") for n in os.listdir(mw.STATE)))
 
+FULL_URL = "https://hooks.example.invalid/automations/webhook/" + WID
+code, out, msg = cli_msg(aw.cmd_register_bot, bot="Owner", webhook_id=FULL_URL, key_env=None, routine="Owner routine", test=False)
+reg = json.load(open(mw.P("webhooks.json")))
+check("register-bot preserves a full webhook URL", code == 0 and reg["bots"][aid]["webhook_id"] == WID
+      and reg["bots"][aid]["url"] == FULL_URL and FULL_URL not in out and FULL_URL not in msg, out + msg)
+before_bad_url = open(mw.P("webhooks.json"), "rb").read()
+code, out, msg = cli_msg(aw.cmd_register_bot, bot="Owner", webhook_id="https://hooks.example.invalid/" + WID + "/other?uuid=" + WID, key_env=None, routine=None, test=False)
+check("register-bot requires the UUID in the final URL path segment", code != 0 and open(mw.P("webhooks.json"), "rb").read() == before_bad_url, out + msg)
+
 before_reg = open(mw.P("webhooks.json"), "rb").read()
 before_keys = open(mw.LOCAL_KEYS_FILE, "rb").read()
 orig_replace = mw.os.replace

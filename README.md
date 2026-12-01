@@ -1,5 +1,7 @@
 # Amp watch kit
 
+Read [AGENTS.md](AGENTS.md) before bootstrapping a caller or account.
+
 Amp watch is a small, local daemon that follows Amp threads for configured callers. It records thread state in SQLite, batches wake events, and keeps account credentials separate. The repository contains the watcher, shell helpers, offline fixtures, configuration examples, and a skill template.
 
 The kit has no account names, organization names, people, machine paths, API keys, webhook keys, or live thread ids. Set those values in the ignored runtime files after installation.
@@ -9,12 +11,14 @@ The kit has no account names, organization names, people, machine paths, API key
 Set `AMP_WATCH_ROOT` to the directory that contains this repository. `HELM_ROOT` remains a deprecated compatibility alias.
 
 ```sh
-export AMP_WATCH_ROOT=/path/to/amp-watch-kit
+export AMP_WATCH_ROOT=/workspace/amp-watch
 mkdir -p "$AMP_WATCH_ROOT/state/amp-watch"
-cp "$AMP_WATCH_ROOT/config/config.example.json" "$AMP_WATCH_ROOT/state/amp-watch/config.json"
-cp "$AMP_WATCH_ROOT/config/allowlist.example.json" "$AMP_WATCH_ROOT/state/amp-watch/allowlist.json"
+[ -e "$AMP_WATCH_ROOT/state/amp-watch/config.json" ] || cp "$AMP_WATCH_ROOT/config/config.example.json" "$AMP_WATCH_ROOT/state/amp-watch/config.json"
+[ -e "$AMP_WATCH_ROOT/state/amp-watch/allowlist.json" ] || cp "$AMP_WATCH_ROOT/config/allowlist.example.json" "$AMP_WATCH_ROOT/state/amp-watch/allowlist.json"
 chmod 600 "$AMP_WATCH_ROOT/state/amp-watch/config.json" "$AMP_WATCH_ROOT/state/amp-watch/allowlist.json"
 ```
+
+You can run `bash "$AMP_WATCH_ROOT/scripts/amp_watch_doctor.sh" setup` for the same no-overwrite setup and then run the doctor again.
 
 The runtime directory is ignored by Git. Keep account credential directories below `$AMP_WATCH_ROOT/.amp` or set `AMP_CRED_ROOT` to a mode-700 directory.
 
@@ -94,6 +98,8 @@ bash "$AMP_WATCH_ROOT/scripts/amp_login.sh" example-bot status
 ```
 
 Do not copy credential directories between machines. Device refresh data rotates during login.
+
+Register an UpdateRoutine with the complete webhook URL after the owner saves it. `register-bot --webhook-id` derives the trailing UUID and stores both the UUID and the full URL. A UUID-only value needs `WEBHOOK_BASE`.
 
 ## Policy details
 

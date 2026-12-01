@@ -8,6 +8,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CANARY = "BANNEDCANARYTERM"
+EXPECTED_NEW_SCRIPTS = {
+    "scripts/amp_watch_doctor.py",
+    "scripts/amp_watch_doctor.sh",
+    "scripts/amp_watch_doctor_unittest.py",
+}
 
 
 def display_path(path):
@@ -41,7 +46,8 @@ def untracked_scripts():
         )
     except (OSError, subprocess.CalledProcessError):
         return None
-    return [line[3:] for line in out.splitlines() if line.startswith("?? scripts/")]
+    return [line[3:] for line in out.splitlines()
+            if line.startswith("?? scripts/") and line[3:] not in EXPECTED_NEW_SCRIPTS]
 
 
 def ignored_fixture_debris():

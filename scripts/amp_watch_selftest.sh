@@ -14,7 +14,8 @@ for test_file in \
   amp_watch_stall_unittest.py \
   amp_watch_subwake_unittest.py \
   amp_watch_policy_unittest.py \
-  amp_watch_generic_unittest.py
+  amp_watch_generic_unittest.py \
+  amp_watch_doctor_unittest.py
 do
   python3 "$SELF_DIR/$test_file"
 done

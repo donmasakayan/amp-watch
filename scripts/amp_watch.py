@@ -34,6 +34,7 @@ prompt unless a caller asks it to start or continue a thread. See the kit README
 """
 import argparse, datetime as dt, fcntl, hmac, json, os, queue, re, select, shutil, signal, sqlite3, subprocess, sys, tempfile, threading, time, traceback, uuid, warnings
 from zoneinfo import ZoneInfo
+from urllib.parse import urlsplit
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -2812,24 +2813,38 @@ def cmd_register_bot(a):
     import msg_watch as mw
     cfg = load_cfg(); aid = resolve_agent(cfg, a.bot)
     if not aid: sys.exit(f"unknown bot {a.bot!r}; known: {', '.join(sorted(cfg['roster']))}")
-    m = re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", a.webhook_id or "")
-    if m: a.webhook_id = m.group(0)
-    if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", a.webhook_id):
-        sys.exit("--webhook-id must be the UUID at the end of the routine's webhook URL (…/automations/webhook/<uuid>)")
+    raw_webhook = str(a.webhook_id or "").strip()
+    webhook_url = None
+    if re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", raw_webhook, re.I):
+        webhook_id = raw_webhook.lower()
+    else:
+        try:
+            parsed = urlsplit(raw_webhook)
+        except ValueError:
+            parsed = None
+        final_segment = parsed.path.rstrip("/").rsplit("/", 1)[-1] if parsed else ""
+        if not parsed or parsed.scheme not in {"http", "https"} or not parsed.netloc or not re.fullmatch(
+            r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", final_segment, re.I
+        ):
+            sys.exit("--webhook-id must be a UUID or a complete http(s) webhook URL ending in the routine UUID")
+        webhook_id = final_segment.lower()
+        webhook_url = raw_webhook
     key = None
     if a.key_env:
         k = os.environ.get(a.key_env, "").strip()
         if k.lower().startswith("bearer "): k = k[7:].strip()
         if not k: sys.exit(f"env {a.key_env} is empty")
         key = k
-    record = {"webhook_id": a.webhook_id, "name": a.bot, "routine": a.routine or f"Amp Watch — {a.bot}", "updated": iso()}
+    record = {"webhook_id": webhook_id, "name": a.bot, "routine": a.routine or f"Amp Watch — {a.bot}", "updated": iso()}
+    if webhook_url:
+        record["url"] = webhook_url
     with mw.Locked():
-        mw.commit_bot_registration(aid, record, a.webhook_id, key)
+        mw.commit_bot_registration(aid, record, webhook_id, key)
     if key:
         print(f"stored key from ${a.key_env} in box-local key file (600); not printed")
-    have = a.webhook_id in mw.load_keys()
-    log("register_bot", bot=a.bot, agent=aid, webhook=a.webhook_id, key_present=have)
-    print(f"registered {a.bot} ({aid}) -> webhook {a.webhook_id}; key present in webhook-keys.json: {have}")
+    have = webhook_id in mw.load_keys()
+    log("register_bot", bot=a.bot, agent=aid, webhook=webhook_id, key_present=have)
+    print(f"registered {a.bot} ({aid}) -> webhook {webhook_id}; key present in webhook-keys.json: {have}")
     if not have: print("NOTE: no sender key for that webhook yet; wakes stay inbox-only until it appears (platform-synced file).")
     if a.test:
         cfg = load_cfg()
@@ -2972,7 +2987,7 @@ def main():
     s.add_argument("--since-last", action="store_true", help="since the marker state/amp-watch/last-review"); s.add_argument("--mark", action="store_true", help="update the last-review marker to now")
     s.add_argument("--json", action="store_true")
     add("bots")
-    s = add("register-bot"); s.add_argument("--bot", required=True); s.add_argument("--webhook-id", required=True); s.add_argument("--routine"); s.add_argument("--key-env", help="environment variable holding the routine's webhook key (stored locally, mode 600, never printed)"); s.add_argument("--test", action="store_true", help="send one test wake"); add_owner_approval_flags(s)
+    s = add("register-bot"); s.add_argument("--bot", required=True); s.add_argument("--webhook-id", required=True, help="UUID or complete http(s) webhook URL; a full URL is saved in the registry"); s.add_argument("--routine"); s.add_argument("--key-env", help="environment variable holding the routine's webhook key (stored locally, mode 600, never printed)"); s.add_argument("--test", action="store_true", help="send one test wake"); add_owner_approval_flags(s)
     s = add("hold"); s.add_argument("--reason", required=True)
     add("release")
     s = add("exempt", help="HOLD exemptions require configured owner approval; only owner approval grants add/remove",

@@ -44,7 +44,7 @@ def main():
             bot_logins={"example-bot": "example-org", "owner": "example-org"},
             admin_callers=["owner"],
             permissions=[{"bot": "example-bot", "accounts": ["example-org"], "mode": "allow"}],
-            spaces={"example-space": {"id": "example-space-id", "url": "https://ampcode.com/spaces/example-space-id", "project": "example-project"}},
+            spaces={"example-space": {"id": "example-space-id", "url": "https://ampcode.com/threads/example-space-id", "project": "example-project"}},
         )
         fixture.config = base
         fixture.write_config()
@@ -60,9 +60,27 @@ def main():
         doctor_url = Doctor(fixture.tmp, fixture.tmp, setup=False)
         doctor_url.check_spaces({"example-space": {"url": "https://ampcode.com/example-space"}})
         check("doctor rejects non-space URL", doctor_url.fatal)
+        for route in ("threads", "spaces", "space"):
+            route_doctor = Doctor(fixture.tmp, fixture.tmp, setup=False)
+            route_doctor.check_spaces({"example-space": {"id": "example-space-id", "url": f"https://www.ampcode.com/{route}/example-space-id"}})
+            check(f"doctor accepts /{route}/ URL", not route_doctor.fatal)
         resolved = aw.configured_spaces(base)["example-space"]
         check("space resolves by slug/id/url", all(aw.resolve_space(value, base)["slug"] == "example-space"
-              for value in ("example-space", "example-space-id", "https://ampcode.com/spaces/example-space-id")))
+              for value in ("example-space", "example-space-id", "https://ampcode.com/threads/example-space-id")))
+        check("space resolves every supported URL route", all(aw.resolve_space(f"https://www.ampcode.com/{route}/example-space-id", base)["slug"] == "example-space"
+              for route in ("threads", "spaces", "space")))
+        try:
+            aw.resolve_space("https://ampcode.com/other/example-space-id", base)
+            invalid_url = False
+        except ValueError:
+            invalid_url = True
+        check("runtime rejects unsupported space URL path", invalid_url)
+        try:
+            aw.resolve_space("https://ampcode.com/thread/example-space-id", base)
+            singular_thread = False
+        except ValueError:
+            singular_thread = True
+        check("runtime rejects singular thread URL path", singular_thread)
         try:
             aw.configured_spaces({"spaces": {"Bad_Space": {"id": "x"}}})
             valid_slug = False
@@ -99,8 +117,8 @@ def main():
                               dry_run=False, mode=None, model=None, effort=None, project=None, orb_provider=None,
                               dir=None, label=None, space="example-space")
         start_call = next((args for _, args in calls if args[:1] == ["-ox"]), [])
-        check("start passes canonical space, project, and label", code == 0 and ["--space", "example-space-id"] == start_call[start_call.index("--space"):start_call.index("--space") + 2]
-              and "--project" in start_call and "example-project" in start_call and ["-l", "space:example-space"] == start_call[start_call.index("-l", start_call.index("--space")):start_call.index("-l", start_call.index("--space")) + 2], (code, out, err, start_call))
+        check("start passes canonical space, project, and applied label", code == 0 and ["--space", "example-space-id"] == start_call[start_call.index("--space"):start_call.index("--space") + 2]
+              and "--project" in start_call and "example-project" in start_call and ["-l", "space-example-space"] == start_call[start_call.index("-l", start_call.index("--space")):start_call.index("-l", start_call.index("--space")) + 2], (code, out, err, start_call))
 
         # An unconfigured id is rejected before any Amp call.
         calls.clear()
@@ -115,13 +133,13 @@ def main():
         calls.clear()
         code, out, err = cli(aw.cmd_space_label, by="owner", thread=tid, space="example-space", account="example-org")
         label_calls = [args for _, args in calls if args[:2] == ["threads", "label"]]
-        check("admin can label an unsubscribed thread with exact argv", code == 0 and label_calls == [["threads", "label", tid, "space:example-space"]], (code, out, err, calls))
+        check("admin can label an unsubscribed thread with exact argv", code == 0 and label_calls == [["threads", "label", tid, "space-example-space"]], (code, out, err, calls))
         cache_after_label = aw._load_space_cache()
         cached_labels = cache_after_label["example-space"]["accounts"]["example-org"]
         check("successful label is recorded in the existing cache", sum(row.get("id") == tid for row in cached_labels) == 1, cache_after_label)
         calls.clear()
         code, _, err = cli(aw.cmd_spaces, action="label", target=None, thread=tid, by="owner", space="example-space", account=None, json=False)
-        check("spaces label alias resolves the known thread account", code == 0 and [args for _, args in calls if args[:2] == ["threads", "label"]] == [["threads", "label", tid, "space:example-space"]], (code, err, calls))
+        check("spaces label alias resolves the known thread account", code == 0 and [args for _, args in calls if args[:2] == ["threads", "label"]] == [["threads", "label", tid, "space-example-space"]], (code, err, calls))
         calls.clear()
         code, _, err = cli(aw.cmd_space_label, by="owner", thread=tid, space="example-space", account="example-org")
         check("repeat label is idempotent in the cache", code == 0 and sum(row.get("id") == tid for row in aw._load_space_cache()["example-space"]["accounts"]["example-org"]) == 1, (code, err))
@@ -150,7 +168,7 @@ def main():
                            lane=None, owner_ok=None, local=False, note=None, reason=None, dry_run=False, steer=False,
                            queue=True, space="example-space")
         cont_call = next((args for _, args in calls if args[:2] == ["threads", "continue"]), [])
-        check("continue passes canonical space and label", code == 0 and "--space" in cont_call and "example-space-id" in cont_call and "space:example-space" in cont_call)
+        check("continue passes canonical space and applied label", code == 0 and cont_call == ["threads", "continue", tid, "--no-archive-after-execute", "--space", "example-space-id", "-l", "space-example-space", "-ox", "continue"], cont_call)
         calls.clear()
         code, _, err = cli(aw.cmd_continue, by="example-bot-2", thread=tid, account="example-org", prompt="continue", prompt_file=None,
                            lane=None, owner_ok=None, local=False, note=None, reason=None, dry_run=False, steer=False,
@@ -179,19 +197,34 @@ def main():
                            lane=None, owner_ok=None, local=False, note=None, reason=None, dry_run=False, steer=True,
                            queue=False, space="example-space")
         check("send-now observer has no space or dummy message", code == 0 and not any("--space" in args or "-l" in args for _, args in calls if args[:2] == ["threads", "continue"]), (code, err, calls))
-        check("send-now applies label separately with exact argv", [args for _, args in calls if args[:2] == ["threads", "label"]] == [["threads", "label", tid, "space:example-space"]], calls)
+        check("send-now applies label separately with exact argv", [args for _, args in calls if args[:2] == ["threads", "label"]] == [["threads", "label", tid, "space-example-space"]], calls)
 
         # Search across accounts, dedupe by id, and use search results for list counts.
         def search_amp(acct, args, **kwargs):
             if args[:2] != ["threads", "search"]:
                 return 0, "{}", ""
-            rows = [{"id": "T-shared", "title": "Shared", "updated": "2026-12-01", "url": "https://ampcode.com/threads/T-shared", "ownerBot": "example-bot"}]
-            if acct == "example-workspace":
-                rows.append({"id": "T-other", "title": "Other", "updated": "2026-12-02", "ownerBot": "example-bot-2"})
+            if args[2] == "label:space-example-space":
+                rows = [{"id": "T-shared", "title": "Shared current", "updated": "2026-12-01", "url": "https://ampcode.com/threads/T-shared", "ownerBot": "example-bot"},
+                        {"id": "T-current", "title": "Current", "updated": "2026-12-03", "ownerBot": "example-bot"}]
+                if acct == "example-workspace":
+                    rows.append({"id": "T-other", "title": "Other", "updated": "2026-12-02", "ownerBot": "example-bot-2"})
+            else:
+                rows = [{"id": "T-shared", "title": "Shared legacy", "updated": "2026-12-02", "url": "https://ampcode.com/threads/T-shared", "ownerBot": "example-bot"},
+                        {"id": "T-legacy", "title": "Legacy", "updated": "2026-12-01", "ownerBot": "example-bot"}]
             return 0, json.dumps(rows), ""
         aw.amp = search_amp
         rows, errors = aw.space_search(resolved, cfg=base)
-        check("space search spans accounts and dedupes", not errors and {row["id"] for row in rows} == {"T-shared", "T-other"}, rows)
+        check("space search reads applied and legacy labels, spans accounts, and dedupes", not errors and {row["id"] for row in rows} == {"T-shared", "T-current", "T-legacy", "T-other"}
+              and next(row for row in rows if row["id"] == "T-shared")["title"] == "Shared legacy", rows)
+        # A legacy read is compatibility-only: an unavailable old label must
+        # not make a successful current-label listing fail.
+        def current_only_search(acct, args, **kwargs):
+            if args[2] == "label:space-example-space":
+                return 0, json.dumps([{"id": "T-current-only", "title": "Current only"}]), ""
+            return 1, "", "legacy label unavailable"
+        aw.amp = current_only_search
+        rows, errors = aw.space_search(resolved, account="example-org", cfg=base)
+        check("legacy search error does not fail current listing", not errors and {row["id"] for row in rows} == {"T-current-only"}, (rows, errors))
         cache_path = aw._space_cache_path()
         os.makedirs(os.path.dirname(cache_path), exist_ok=True)
         with open(cache_path, "w", encoding="utf-8") as cache_file:
@@ -216,7 +249,7 @@ def main():
         check("json total search failure is an error", code != 0 and not out and "space search failed" in err, (code, out, err))
         aw.amp = search_amp
         code, out, err = cli(aw.cmd_spaces, action="list", space=None, account=None, json=False)
-        check("space list count comes from search", code == 0 and "example-space: 2 thread(s)" in out, out)
+        check("space list count comes from merged search", code == 0 and "example-space: 4 thread(s)" in out, out)
         code, out, err = cli(aw.cmd_spaces, action="threads", space="example-space", account=None, json=False)
         check("space threads prints title/id/updated/url/owner", code == 0 and "Shared" in out and "T-shared" in out and "example-bot" in out, out)
         result = subprocess.run([sys.executable, aw.__file__, "spaces", "create"], capture_output=True, text=True, env=dict(os.environ))

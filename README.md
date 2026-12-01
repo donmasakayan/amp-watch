@@ -77,13 +77,13 @@ Use `bot` for an exact name or `bot_prefix` for a prefix. Rules are evaluated in
 
 Leave `permissions` and `admin_callers` empty until you have reviewed the policy. The empty configuration denies starts, continues, allowlist edits, and HOLD exemption edits.
 
-Spaces are optional. Each key must be a lowercase slug using letters, digits, and hyphens; each value is an object with `id` and/or a complete `url`, plus an optional `project`. When both `id` and `url` are present, the id must match the URL's final path component. `start` and `continue` accept only a configured space slug, id, or URL, pass the canonical configured value to Amp, and add the `space:<slug>` label. `space label` and `spaces label` apply that label to an existing thread:
+Spaces are optional. Each key must be a lowercase slug using letters, digits, and hyphens; each value is an object with `id` and/or a complete `url`, plus an optional `project`. Supported Amp URLs use `https://ampcode.com/` or `https://www.ampcode.com/` with exactly one of `/threads/<id>`, `/spaces/<id>`, or `/space/<id>`; other paths are rejected. When both `id` and `url` are present, the id must match the URL's final path component. `start` and `continue` accept only a configured space slug, id, or URL, pass the canonical configured value to Amp, and apply the `space-<slug>` label. `space label` and `spaces label` apply that label to an existing thread:
 
 ```sh
 python3 scripts/amp_watch.py space label --thread T-... --space example-space --by example-bot [--account example-bot]
 ```
 
-The label command resolves the account from explicit `--account`, the local thread record, or the caller's `bot_logins` entry. A configured administrator, local subscriber, or recorded starter may label it. It calls Amp only after those local checks pass and records a successful label in the existing search cache. `spaces list` and `spaces threads --space example-space` search labeled threads across configured accounts and are read-only; each account search requests up to 100 results. There is no spaces create operation.
+The label command resolves the account from explicit `--account`, the local thread record, or the caller's `bot_logins` entry. A configured administrator, local subscriber, or recorded starter may label it. It calls Amp only after those local checks pass and records a successful applied label in the existing search cache. `spaces list` and `spaces threads --space example-space` search both the applied `label:space-example-space` and legacy `label:space:example-space` labels across configured accounts, merge duplicate thread ids, and are read-only; each account search requests up to 100 results. Legacy labels are recognized only for reads and are never written. There is no spaces create operation.
 
 ## API keys and login state
 

@@ -199,9 +199,9 @@ class Doctor:
         parts = [part for part in parsed.path.split("/") if part]
         if host not in {"ampcode.com", "www.ampcode.com"}:
             return ""
-        if len(parts) < 2 or parts[-2].lower() not in {"space", "spaces"}:
+        if len(parts) != 2 or parts[0].lower() not in {"threads", "space", "spaces"}:
             return ""
-        return parts[-1]
+        return parts[1]
 
     def check_spaces(self, value: object) -> None:
         """Validate optional spaces without making an empty/missing map required."""

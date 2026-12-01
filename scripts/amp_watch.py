@@ -337,7 +337,7 @@ SPACE_URL_RE = re.compile(r"^https?://[^/]+(?:/.*)?$", re.I)
 
 
 def _space_url_id(value):
-    """Return the final non-empty path component of an Amp space URL."""
+    """Return the id from a supported complete Amp thread/space URL."""
     try:
         parsed = urlsplit(str(value or "").strip())
     except ValueError:
@@ -346,9 +346,9 @@ def _space_url_id(value):
         return ""
     host = (parsed.hostname or "").lower()
     parts = [part for part in parsed.path.split("/") if part]
-    if host not in {"ampcode.com", "www.ampcode.com"} or len(parts) < 2 or parts[-2].lower() not in {"space", "spaces"}:
+    if host not in {"ampcode.com", "www.ampcode.com"} or len(parts) != 2 or parts[0].lower() not in {"threads", "space", "spaces"}:
         return ""
-    return parts[-1]
+    return parts[1]
 
 
 def _space_entry(slug_name, raw):
@@ -371,7 +371,7 @@ def _space_entry(slug_name, raw):
         raise ValueError(f"spaces entry {slug_name!r} has mismatched id and url")
     canonical = ident or url
     return {"slug": slug_name, "id": ident or url_ident, "url": url, "project": project, "value": canonical,
-            "label": f"space:{slug_name}"}
+            "label": f"space-{slug_name}"}
 
 
 def configured_spaces(cfg=None):
@@ -1170,13 +1170,17 @@ def _record_space_cache(space, account, tid):
 
 
 def space_search(space, account=None, cfg=None):
-    """Search one configured space across selected accounts, with cache fallback on failure."""
+    """Search current and legacy labels across accounts, with cache fallback on failure.
+
+    ``space-<slug>`` is the applied label. ``space:<slug>`` is read-only
+    migration compatibility and is never sent to Amp as a label mutation.
+    """
     cfg = load_cfg() if cfg is None else cfg
     accts = [configured_account(account, cfg)] if account else cfg_accounts(cfg)
     for acct in accts:
         if account_slug(acct) not in {account_slug(x) for x in cfg_accounts(cfg)}:
             raise ValueError(f"{acct} is not a configured account")
-    rows, errors, cache, by_account = [], [], _load_space_cache(), {}
+    rows, errors, cache, by_account, failed_accounts = [], [], _load_space_cache(), {}, []
     cache_key = space["slug"]
     cached_entry = cache.get(cache_key)
     if isinstance(cached_entry, dict) and isinstance(cached_entry.get("accounts"), dict):
@@ -1184,17 +1188,47 @@ def space_search(space, account=None, cfg=None):
     else:
         cached_by_account = {}
     for acct in accts:
-        query = f"label:{space['label']}"
-        rc, out, err = amp(acct, ["threads", "search", query, "--json", "--limit", str(SPACE_SEARCH_LIMIT)], timeout=90)
-        if rc != 0:
-            errors.append((acct, (err or out or f"rc={rc}").strip()[:200])); continue
-        try:
-            decoded = json.loads(out)
-            found = [_space_thread(item, acct) for item in _space_search_rows(decoded)]
-            by_account[account_slug(acct)] = [item for item in found if item]
-            rows.extend(by_account[account_slug(acct)])
-        except (ValueError, TypeError) as exc:
-            errors.append((acct, f"bad json: {exc}"))
+        account_rows = []
+        current_ok = False
+        current_error = ""
+        current_query = f"label:{space['label']}"
+        rc, out, err = amp(acct, ["threads", "search", current_query, "--json", "--limit", str(SPACE_SEARCH_LIMIT)], timeout=90)
+        if rc == 0:
+            try:
+                decoded = json.loads(out)
+                account_rows.extend(item for item in (_space_thread(row, acct) for row in _space_search_rows(decoded)) if item)
+                current_ok = True
+            except (ValueError, TypeError) as exc:
+                current_error = f"bad json: {exc}"
+        else:
+            current_error = (err or out or f"rc={rc}").strip()[:200]
+
+        legacy_ok = False
+        legacy_error = ""
+        legacy_query = f"label:space:{space['slug']}"
+        rc, out, err = amp(acct, ["threads", "search", legacy_query, "--json", "--limit", str(SPACE_SEARCH_LIMIT)], timeout=90)
+        if rc == 0:
+            try:
+                decoded = json.loads(out)
+                account_rows.extend(item for item in (_space_thread(row, acct) for row in _space_search_rows(decoded)) if item)
+                legacy_ok = True
+            except (ValueError, TypeError) as exc:
+                legacy_error = f"bad json: {exc}"
+        else:
+            legacy_error = (err or out or f"rc={rc}").strip()[:200]
+
+        # A successful current-label search is sufficient even when the old
+        # compatibility read is empty or unavailable. If current fails but
+        # legacy succeeds, retain the current error for operator visibility.
+        if not current_ok and current_error and legacy_ok:
+            errors.append((acct, f"current label search failed: {current_error}"))
+        elif not current_ok and not legacy_ok:
+            detail = f"current: {current_error or 'failed'}; legacy: {legacy_error or 'failed'}"
+            errors.append((acct, detail[:300]))
+            failed_accounts.append(acct)
+        if current_ok or legacy_ok:
+            by_account[account_slug(acct)] = account_rows
+            rows.extend(account_rows)
     if not errors:
         cache[cache_key] = {"accounts": by_account}
         _save_space_cache(cache)
@@ -1203,7 +1237,7 @@ def space_search(space, account=None, cfg=None):
         # whose search failed, and only when no current row has that id.
         legacy_cached = cached_entry if isinstance(cached_entry, list) and len(accts) == 1 else []
         known = {r["id"] for r in rows}
-        for failed_acct, _detail in errors:
+        for failed_acct in failed_accounts:
             cached = cached_by_account.get(account_slug(failed_acct), legacy_cached)
             if not isinstance(cached, list):
                 continue

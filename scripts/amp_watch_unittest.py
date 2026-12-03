@@ -827,6 +827,18 @@ buf = io.StringIO()
 with contextlib.redirect_stdout(buf): rp.run(a, TMP, aw.UTC)
 check("report --json parses", "anomalies" in json.loads(buf.getvalue()))
 
+# jsave must repair modes on both an existing destination and a stale temporary file.
+jsave_target = os.path.join(TMP, "jsave-mode.json")
+with open(jsave_target, "w") as f: f.write("old\n")
+os.chmod(jsave_target, 0o644)
+with open(jsave_target + ".tmp", "w") as f: f.write("stale\n")
+os.chmod(jsave_target + ".tmp", 0o644)
+aw.jsave(jsave_target, {"ok": True})
+check("jsave: replaces existing target and stale tmp with mode 600",
+      oct(os.stat(jsave_target).st_mode & 0o777) == "0o600"
+      and not os.path.exists(jsave_target + ".tmp")
+      and json.load(open(jsave_target)) == {"ok": True})
+
 shutil.rmtree(TMP, ignore_errors=True)
 print(f"\n{'ALL PASSED' if not FAILS else 'FAILED: ' + ', '.join(FAILS)}")
 sys.exit(1 if FAILS else 0)

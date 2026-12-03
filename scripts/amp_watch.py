@@ -490,7 +490,15 @@ def jload(path, default):
 
 def jsave(path, obj):
     tmp = path + ".tmp"
-    with open(tmp, "w") as f: json.dump(obj, f, indent=1, ensure_ascii=False)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.chmod(tmp, 0o600)
+        with os.fdopen(fd, "w") as f:
+            fd = None
+            json.dump(obj, f, indent=1, ensure_ascii=False)
+    finally:
+        if fd is not None:
+            os.close(fd)
     os.replace(tmp, path)
 
 
@@ -1985,9 +1993,16 @@ def _write_hold_exempt(names):
         return
     os.makedirs(STATE, exist_ok=True)
     tmp = path + ".tmp"
-    with open(tmp, "w") as f:
-        f.write(EXEMPT_HEADER)
-        for n in names: f.write(n + "\n")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.chmod(tmp, 0o600)
+        with os.fdopen(fd, "w") as f:
+            fd = None
+            f.write(EXEMPT_HEADER)
+            for n in names: f.write(n + "\n")
+    finally:
+        if fd is not None:
+            os.close(fd)
     os.replace(tmp, path)
 
 

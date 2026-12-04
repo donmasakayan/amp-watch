@@ -16,6 +16,7 @@ Before this release, policy came from fixed account names, fixed caller names, a
 | Free-text override | Exact `owner_ok` |
 | Fixed sign-in labels | `account_emails` |
 | Fixed date zone | `timezone`, default `UTC` |
+| Per-account orb/model settings | Optional `account_defaults` map |
 | Implicit self-registration | `selfreg_accounts`, default `[]` |
 | Pinned model | `allowed_models` and optional `default_model` |
 | Database pass-through | `policy.child_env_keep`, read-only names only |
@@ -64,6 +65,8 @@ The old-to-new key mapping is: account roster → `accounts`; caller login mappi
 The old `policy.selfreg_min_reason12` and top-level `selfreg_min_reason12` settings remain accepted as deprecated aliases. Their boolean values map to integer `selfreg_min_reason_chars` values (`true` becomes `12`, `false` becomes `0`). The new setting is an integer and defaults to `12`.
 
 The old top-level `model` key remains accepted as a deprecated alias for `default_model` and emits a warning. New configurations should leave `default_model` empty unless the account permits an explicit model; `allowed_models` restricts both CLI and configured choices. Caller identities use one slug for case, spaces, underscores, and hyphens across mappings, permissions, exemptions, and subscriptions.
+
+`account_defaults` is optional. Add a slugged account map with `orb_provider` and/or `default_model` only when an account needs a different default. Leave it empty to keep the prior global and command-line behavior unchanged.
 
 The optional `spaces` map is validated locally. Missing or empty `spaces` is valid. A space entry must contain an id or URL; supported complete URLs use `ampcode.com` or `www.ampcode.com` with `/threads/<id>`, `/spaces/<id>`, or `/space/<id>`, and other paths are rejected. If both id and URL are present, the id must match the URL path id. `start --space` and `continue --space` resolve only configured slugs, ids, or URLs, pass the configured canonical value to Amp, and apply the `space-<slug>` label. Use `space label` or `spaces label` with `--thread`, `--space`, and `--by` to apply that label to an existing thread. The command accepts an optional `--account`, otherwise it uses the local thread account and then the caller's `bot_logins` mapping. A configured administrator, local subscriber, or recorded starter may label a thread. Use read-only `spaces list` for counts or `spaces threads --space example-space` for labeled thread rows; each account search requests up to 100 results. These searches read both `label:space-<slug>` and legacy `label:space:<slug>` and merge duplicate ids; legacy labels are recognized only for reads and are never written. Spaces are never created by Amp Watch.
 

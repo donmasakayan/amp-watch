@@ -112,10 +112,10 @@ def cli(fn, **kw):
 
 PF = os.path.join(TMP, "prompt.txt"); open(PF, "w").write("Please do the assigned work now.")
 REASON = "Quarterly workspace bot check: run the start path"
-def start(by, account=None, reason=REASON, title="plain work", dry=False):
+def start(by, account=None, reason=REASON, title="plain work", dry=False, model=None, orb_provider=None, mode=None):
     return cli(aw.cmd_start, by=by, account=account, prompt=None, prompt_file=PF, title=title, lane=None,
-               owner_ok=None, local=False, note=None, reason=reason, dry_run=dry, mode=None, model=None,
-               effort=None, project=None, orb_provider=None, dir=None, label=None)
+               owner_ok=None, local=False, note=None, reason=reason, dry_run=dry, mode=mode, model=model,
+               effort=None, project=None, orb_provider=orb_provider, dir=None, label=None)
 
 check("bot_login: example-bot -> example-org, example-bot-2 -> example-workspace", aw.bot_login("example-bot") == "example-org" and aw.bot_login("example-bot-2") == "example-workspace")
 check("cfg_accounts is the five workspace logins", aw.cfg_accounts() == ["example-org", "example-workspace", "example-bot-3", "example-bot-2", "owner"], aw.cfg_accounts())
@@ -157,6 +157,158 @@ with warnings.catch_warnings(record=True) as seen:
     warnings.simplefilter("always")
     check("deprecated top-level model alias loads with warning", aw.load_cfg().get("default_model") == "generic/model-v1"
           and any("model" in str(w.message) and "default_model" in str(w.message) for w in seen), [str(w.message) for w in seen])
+json.dump(cfg_saved, open(cfg_path, "w"))
+
+# Per-account defaults use slugged account names and fall back independently to global values.
+cfg_precedence = dict(cfg_saved)
+cfg_precedence["account_defaults"] = {
+    "Example Org": {"orb_provider": " workspace-test-orbs ", "default_model": " generic/model-v1 "},
+    "example-workspace": {"orb_provider": " ", "default_model": ""},
+    "bad-entry": "skip",
+    "example-org-extra": {"default_model": 42, "unknown": "skip"},
+}
+cfg_precedence["orb_provider"] = " workspace-global-orbs "
+cfg_precedence["default_model"] = " generic/model-v2 "
+cfg_precedence["allowed_models"] = ["generic/model-v1", "generic/model-v2", "generic/model-v3"]
+json.dump(cfg_precedence, open(cfg_path, "w"))
+loaded = aw.load_cfg()
+check("account defaults normalize slugged known strings", loaded.get("account_defaults") == {
+    "example-org": {"orb_provider": "workspace-test-orbs", "default_model": "generic/model-v1"},
+}, loaded.get("account_defaults"))
+AMPCALLS.clear()
+code, out, err = start("example-bot", account="example-org")
+ox = [c for c in AMPCALLS if c[1][:1] == ["-ox"]]
+check("account default model and orb provider override globals", code == 0 and ox
+      and "generic/model-v1" in ox[0][1] and "workspace-test-orbs" in ox[0][1], (code, ox))
+AMPCALLS.clear()
+code, out, err = start("example-bot-2", account="example-workspace")
+ox = [c for c in AMPCALLS if c[1][:1] == ["-ox"]]
+check("account without defaults uses global model and orb provider", code == 0 and ox
+      and "generic/model-v2" in ox[0][1] and "workspace-global-orbs" in ox[0][1], (code, ox))
+
+cfg_isolated = dict(cfg_precedence)
+cfg_isolated["account_defaults"] = {
+    "example-org": {"orb_provider": "workspace-test-orbs", "default_model": "generic/model-v1"},
+    "example-workspace": {"orb_provider": "workspace-isolated-orbs", "default_model": "generic/model-v3"},
+}
+cfg_isolated["orb_provider"] = ""
+cfg_isolated["default_model"] = ""
+json.dump(cfg_isolated, open(cfg_path, "w"))
+AMPCALLS.clear()
+code, out, err = start("example-bot", account="example-org")
+org_ox = [c for c in AMPCALLS if c[1][:1] == ["-ox"]]
+AMPCALLS.clear()
+code2, out2, err2 = start("example-bot-2", account="example-workspace")
+workspace_ox = [c for c in AMPCALLS if c[1][:1] == ["-ox"]]
+check("account defaults stay isolated with blank globals", code == 0 and code2 == 0 and org_ox and workspace_ox
+      and "generic/model-v1" in org_ox[0][1] and "workspace-test-orbs" in org_ox[0][1]
+      and "generic/model-v3" in workspace_ox[0][1] and "workspace-isolated-orbs" in workspace_ox[0][1],
+      (code, code2, org_ox, workspace_ox, err, err2))
+json.dump(cfg_precedence, open(cfg_path, "w"))
+
+AMPCALLS.clear()
+code, out, err = start("example-bot", account="example-org", model="generic/model-v3", orb_provider="workspace-explicit-orbs")
+ox = [c for c in AMPCALLS if c[1][:1] == ["-ox"]]
+check("explicit model and orb provider override account and global defaults", code == 0 and ox
+      and "generic/model-v3" in ox[0][1] and "workspace-explicit-orbs" in ox[0][1], (code, ox))
+AMPCALLS.clear()
+code, out, err = start("example-bot", account="example-org", mode="allow")
+ox = [c for c in AMPCALLS if c[1][:1] == ["-ox"]]
+check("start mode suppresses resolved model", code == 0 and ox and "--model" not in ox[0][1], (code, ox))
+
+# A malformed top-level map is ignored, and blank globals leave both values unset.
+cfg_bad = dict(cfg_saved); cfg_bad["account_defaults"] = ["malformed"]
+cfg_bad["orb_provider"] = ""; cfg_bad["default_model"] = ""
+json.dump(cfg_bad, open(cfg_path, "w"))
+check("malformed account defaults normalize to empty map", aw.load_cfg().get("account_defaults") == {})
+AMPCALLS.clear()
+code, out, err = start("example-bot-2", account="example-workspace")
+ox = [c for c in AMPCALLS if c[1][:1] == ["-ox"]]
+check("blank globals omit model and orb provider", code == 0 and ox
+      and "--model" not in ox[0][1] and "--orb-provider" not in ox[0][1], (code, ox, err))
+json.dump(cfg_saved, open(cfg_path, "w"))
+
+# Continue resolves its model before the send flag and never adds an orb provider.
+cfg_continue = dict(cfg_saved)
+cfg_continue["account_defaults"] = {"example-org": {"default_model": "generic/model-v1"}}
+cfg_continue["default_model"] = "generic/model-v2"
+cfg_continue["allowed_models"] = ["generic/model-v1", "generic/model-v2", "generic/model-v3"]
+json.dump(cfg_continue, open(cfg_path, "w"))
+old_snapshot, old_access = aw.snapshot, aw.check_access
+old_subscribe, old_resolve = aw.subscribe_after, aw.stall_resolve
+aw.snapshot = lambda acct, tid: {"tid": tid, "title": "fixture thread", "state": "idle", "executor": "orb"}
+aw.check_access = lambda *args, **kwargs: (True, "fixture access")
+aw.subscribe_after = lambda *args, **kwargs: None
+aw.stall_resolve = lambda *args, **kwargs: None
+
+def continue_cmd(by="example-bot", account="example-org", model=None, queue=True, steer=False, local=False, dry=False):
+    return cli(aw.cmd_continue, by=by, account=account, prompt=None, prompt_file=PF, lane=None,
+               owner_ok=None, local=local, note=None, reason=REASON, dry_run=dry, queue=queue,
+               steer=steer, now=False, thread="T-00000000-0000-4000-8000-000000000021", space=None, model=model)
+
+old_main_continue = aw.cmd_continue
+captured_continue = []
+aw.cmd_continue = lambda parsed: captured_continue.append(parsed)
+old_argv = sys.argv
+sys.argv = ["amp_watch.py", "continue", "--by", "example-bot", "--thread",
+            "T-00000000-0000-4000-8000-000000000021", "--queue", "--model", "generic/model-v3"]
+aw.main()
+sys.argv = old_argv
+aw.cmd_continue = old_main_continue
+check("continue parser accepts --model", captured_continue and captured_continue[0].model == "generic/model-v3", captured_continue)
+
+AMPCALLS.clear()
+code, out, err = continue_cmd(model="generic/model-v3")
+cont = [c for c in AMPCALLS if c[1][:2] == ["threads", "continue"]]
+check("continue explicit model is before -ox", code == 0 and cont and cont[0][1].index("--model") < cont[0][1].index("-ox")
+      and cont[0][1][cont[0][1].index("--model") + 1] == "generic/model-v3", (code, cont, err))
+AMPCALLS.clear()
+code, out, err = continue_cmd()
+cont = [c for c in AMPCALLS if c[1][:2] == ["threads", "continue"]]
+check("continue uses account model default before -ox", code == 0 and cont and "generic/model-v1" in cont[0][1]
+      and "--orb-provider" not in cont[0][1], (code, cont, err))
+AMPCALLS.clear()
+code, out, err = continue_cmd(model="generic/model-v3", steer=True, queue=False)
+cont = [c for c in AMPCALLS if c[1][:2] == ["threads", "continue"]]
+check("idle steer fallback places model before -ox", code == 0 and cont
+      and "generic/model-v3" in cont[0][1] and cont[0][1].index("--model") < cont[0][1].index("-ox")
+      and "--orb-provider" not in cont[0][1], (code, cont, err))
+AMPCALLS.clear()
+code, out, err = continue_cmd(model="generic/model-v3", local=True)
+cont = [c for c in AMPCALLS if c[1][:2] == ["threads", "continue"]]
+check("local continue places model before -x", code == 0 and cont and cont[0][1].index("--model") < cont[0][1].index("-x")
+      and "--orb-provider" not in cont[0][1], (code, cont, err))
+
+AMPCALLS.clear()
+code, out, err = start("example-bot", account="example-org", dry=True)
+check("start dry-run reports resolved model and provider", code == 0 and "model=generic/model-v1" in out
+      and "orb_provider=workspace-test-orbs" in out and not AMPCALLS, (code, out, err, AMPCALLS))
+AMPCALLS.clear()
+code, out, err = continue_cmd(dry=True)
+check("continue dry-run reports resolved model and no provider", code == 0 and "model=generic/model-v1" in out
+      and "orb_provider=<none>" in out and not AMPCALLS, (code, out, err, AMPCALLS))
+
+cfg_restrict_continue = dict(cfg_continue)
+cfg_restrict_continue["account_defaults"] = {}
+cfg_restrict_continue["default_model"] = "generic/model-v2"
+cfg_restrict_continue["allowed_models"] = ["generic/model-v1"]
+json.dump(cfg_restrict_continue, open(cfg_path, "w"))
+AMPCALLS.clear()
+code, out, err = continue_cmd()
+check("continue rejects resolved model outside allowed_models", code != 0 and not AMPCALLS, (code, out, err))
+json.dump(cfg_continue, open(cfg_path, "w"))
+
+# A successful send-now operation does not invoke `amp threads continue`, so it gets no model/provider argv.
+old_sendnow_plan, old_send_now = aw.sendnow_plan, aw.send_now
+aw.sendnow_plan = lambda cfg, snapshot: ("steer", "fixture send-now")
+aw.send_now = lambda acct, tid, msg: {"result": "steered", "detail": "fixture send-now"}
+AMPCALLS.clear()
+code, out, err = continue_cmd(model="generic/model-v3", steer=True, queue=False)
+check("successful send-now steer does not pass model or provider", code == 0 and not AMPCALLS and "SENT NOW" in out,
+      (code, out, err, AMPCALLS))
+aw.sendnow_plan, aw.send_now = old_sendnow_plan, old_send_now
+aw.snapshot, aw.check_access = old_snapshot, old_access
+aw.subscribe_after, aw.stall_resolve = old_subscribe, old_resolve
 json.dump(cfg_saved, open(cfg_path, "w"))
 
 AMPCALLS.clear()

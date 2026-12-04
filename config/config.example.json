@@ -1,5 +1,6 @@
 {
   "accounts": ["example-bot", "example-bot-2"],
+  "account_defaults": {},
   "spaces": {
     "example-space": {
       "id": "example-space",

@@ -102,6 +102,7 @@ DEFAULT_CFG = {
     "checkpoint_s": 600,         # SQLite WAL checkpoint(TRUNCATE) period
     "log_retention_days": 30,
     "accounts": [],
+    "account_defaults": {},
     "spaces": {},
     "roster": {},
     "bot_logins": {},
@@ -153,6 +154,33 @@ def slug(s):
 def account_slug(s):
     """Canonical account identity for comparisons while retaining configured display spelling."""
     return slug(s)
+
+
+ACCOUNT_DEFAULT_KEYS = ("orb_provider", "default_model")
+
+
+def _nonblank_string(value):
+    """Return a stripped string, or an empty string for other/blank values."""
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _normalize_account_defaults(value):
+    """Normalize optional per-account orb/model defaults from local config."""
+    if not isinstance(value, dict):
+        return {}
+    out = {}
+    for account, raw in _slugged_map(value).items():
+        account_key = account_slug(account)
+        if not account_key or not isinstance(raw, dict):
+            continue
+        entry = {}
+        for key in ACCOUNT_DEFAULT_KEYS:
+            cleaned = _nonblank_string(raw.get(key))
+            if cleaned:
+                entry[key] = cleaned
+        if entry and account_key not in out:
+            out[account_key] = entry
+    return out
 
 
 def _slugged_map(value):
@@ -242,6 +270,8 @@ def load_cfg():
         for k, v in user.items():
             if k == "policy" and isinstance(v, dict):
                 cfg["policy"].update(v)
+            elif k == "account_defaults":
+                cfg[k] = _normalize_account_defaults(v)
             elif k in ("roster", "bot_logins", "title_prefixes", "account_emails") and isinstance(v, dict):
                 current = _slugged_map(cfg.get(k))
                 for caller, item in v.items():
@@ -253,6 +283,8 @@ def load_cfg():
                 # Policy knobs are resolved below. Top-level copies remain accepted
                 # only as deprecated fallbacks, never as competing canonical values.
                 continue
+            elif k in ACCOUNT_DEFAULT_KEYS:
+                cfg[k] = _nonblank_string(v)
             else: cfg[k] = v
     except (OSError, ValueError):
         user = {}
@@ -260,7 +292,7 @@ def load_cfg():
     if "model" in user:
         warnings.warn("top-level config key 'model' is deprecated; use default_model", DeprecationWarning, stacklevel=2)
         if "default_model" not in user:
-            cfg["default_model"] = user.get("model") or ""
+            cfg["default_model"] = _nonblank_string(user.get("model"))
     for key in POLICY_KEYS:
         alias = POLICY_ALIASES.get(key)
         if key in user:
@@ -285,6 +317,16 @@ def load_cfg():
         if alias:
             cfg["policy"].pop(alias, None)
     return cfg
+
+
+def resolve_account_default(cfg, account, key, explicit=None):
+    """Resolve a per-account setting from explicit, account, global, then empty."""
+    defaults = cfg.get("account_defaults")
+    account = defaults.get(account_slug(account), {}) if isinstance(defaults, dict) else {}
+    account = account if isinstance(account, dict) else {}
+    return (_nonblank_string(explicit)
+            or _nonblank_string(account.get(key))
+            or _nonblank_string(cfg.get(key)))
 
 
 def _coerce_selfreg_min_reason(value):
@@ -2634,20 +2676,22 @@ def cmd_start(a):
     ok, why = check_access(a.by, acct, "start", title=title, lane=a.lane, owner_ok=approval, reason=getattr(a, "reason", None))
     if not ok: refuse(a.by, "start", acct, why, title=title)
     selfreg = why.startswith(SELFREG_PREFIX)
+    cfg_now = load_cfg()
+    mode = getattr(a, "mode", None)
+    model = "" if mode else resolve_account_default(cfg_now, acct, "default_model", getattr(a, "model", None))
+    allowed = [str(x).strip() for x in (cfg_now.get("allowed_models") or []) if str(x).strip()]
+    if model and allowed and model not in allowed:
+        sys.exit(f"model {model!r} is not in allowed_models")
+    provider = "" if a.local else resolve_account_default(cfg_now, acct, "orb_provider", getattr(a, "orb_provider", None))
     if getattr(a, "dry_run", False):
         print(f"DRY RUN start: allowed ({why}); title {title!r} on {acct}. "
               + ("Would self-register the new thread id, log it, and queue an FYI to the configured handoff caller. " if selfreg else "")
+              + f"model={model or '<none>'}, orb_provider={provider or '<none>'}. "
               + "No thread started, nothing written."); return
     log("access_ok", by=a.by, action="start", account=acct, why=why, owner_ok=bool(owner_ok_match(approval)), title=title)
     args = ["--no-archive-after-execute", "--title", title]
-    if getattr(a, "mode", None): args += ["--mode", a.mode]
-    else:
-        cfg_now = load_cfg()
-        model = getattr(a, "model", None) or str(cfg_now.get("default_model") or "").strip()
-        allowed = [str(x).strip() for x in (cfg_now.get("allowed_models") or []) if str(x).strip()]
-        if model and allowed and model not in allowed:
-            sys.exit(f"model {model!r} is not in allowed_models")
-        if model: args += ["--model", model]
+    if mode: args += ["--mode", mode]
+    elif model: args += ["--model", model]
     if getattr(a, "effort", None): args += ["--effort", a.effort]
     labels = list(getattr(a, "label", None) or [])
     if space:
@@ -2671,8 +2715,7 @@ def cmd_start(a):
         spawn_locked(acct, continue_args, op="local-run",
                      ready=lambda pr: os.path.getsize(logf) > 0, cwd=cwd, stdout=open(logf, "w"), stderr=subprocess.STDOUT, start_new_session=True)
     else:
-        prov = (a.orb_provider or (load_cfg().get("orb_provider") or "").strip() or None)
-        if prov: args += ["--orb-provider", prov]
+        if provider: args += ["--orb-provider", provider]
         else:
             print("NOTE: no orb_provider in config or --orb-provider; Amp will use the workspace Default Orb (set Workspace Settings → Orbs, or put the provider name in config.json).", file=sys.stderr)
         args += ["--visibility", "workspace"]
@@ -2998,7 +3041,12 @@ def cmd_continue(a):
     selfreg = why.startswith(SELFREG_PREFIX)
     msg = read_prompt(a)
     now = choice == "steer"
-    mode, mode_why = sendnow_plan(load_cfg(), s) if now else ("", "")
+    cfg_now = load_cfg()
+    model = resolve_account_default(cfg_now, acct, "default_model", getattr(a, "model", None))
+    allowed = [str(x).strip() for x in (cfg_now.get("allowed_models") or []) if str(x).strip()]
+    if model and allowed and model not in allowed:
+        sys.exit(f"model {model!r} is not in allowed_models")
+    mode, mode_why = sendnow_plan(cfg_now, s) if now else ("", "")
     if getattr(a, "dry_run", False):
         if s["state"] == "unknown":
             # The dry-run path intentionally has no Amp snapshot. Keep the
@@ -3020,6 +3068,7 @@ def cmd_continue(a):
               + ("Would self-register it, log it, and queue an FYI to the configured handoff caller. " if selfreg else "")
               + (f"--steer: would {dry_send}: {dry_reason}. " if now
                  else f"--queue: {dry_send}. {dry_reason + '. ' if dry_reason else ''}")
+              + f"model={model or '<none>'}, orb_provider=<none>. "
               + "Nothing continued, nothing written."); return
     if selfreg: self_register(tid, a.by, acct, "continue", a.reason, title=s["title"])
     log("access_ok", by=a.by, action="continue", account=acct, why=why, owner_ok=bool(owner_ok_match(approval)), thread=tid, send_choice=choice)
@@ -3043,6 +3092,7 @@ def cmd_continue(a):
     if sn is None:
         if a.local: args = ["threads", "continue", tid, "--no-archive-after-execute"]
         else: args = ["threads", "continue", tid, "--no-archive-after-execute"]
+        if model: args += ["--model", model]
         if space: args += ["--space", space["value"], "-l", space["label"]]
         args += ["-x", msg] if a.local else ["-ox", msg]
         rc, out, err = amp(acct, args, timeout=180)
@@ -3441,7 +3491,7 @@ def main():
             s.add_argument("--effort"); s.add_argument("--project"); s.add_argument("--orb-provider"); s.add_argument("--dir"); s.add_argument("--label", action="append")
             s.add_argument("--space", help="configured space slug, id, or URL")
         else:
-            s.add_argument("--thread", required=True); s.add_argument("--account"); s.add_argument("--space", help="configured space slug, id, or URL")
+            s.add_argument("--thread", required=True); s.add_argument("--account"); s.add_argument("--model"); s.add_argument("--space", help="configured space slug, id, or URL")
     s = add("read"); s.add_argument("--thread", required=True); s.add_argument("--by", help="when set, read only that caller's mapped account")
     s.add_argument("--account")
     s = add("status"); s.add_argument("--json", action="store_true")

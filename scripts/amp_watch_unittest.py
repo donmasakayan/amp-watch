@@ -397,9 +397,24 @@ check("amp_lock mode is persisted once per account with the right decision",
       after_modes - before_modes == 1 and aw.kv_get("amp_lock_mode:example-org") == "concurrent",
       (before_modes, after_modes, aw.kv_get("amp_lock_mode:example-org")))
 
+# A fresh process seeds its in-memory decision from the durable mode, so an
+# unchanged API-key decision does not emit a duplicate mode event.
+aw.AMP_LOCK_MODE_SEEN.clear()
+before_modes = len([r for r in records() if r["event"] == "amp_lock_mode" and r.get("account") == "example-org"])
+aw.amp_lock_needed("example-org")
+after_modes = len([r for r in records() if r["event"] == "amp_lock_mode" and r.get("account") == "example-org"])
+check("amp_lock cache seeds from persisted mode after restart",
+      after_modes == before_modes and aw.AMP_LOCK_MODE_SEEN.get("example-org") is False,
+      (before_modes, after_modes, aw.AMP_LOCK_MODE_SEEN.get("example-org")))
+
 fake_reset(); aw.AMP_LOCK_MODE_SEEN.clear(); write_lock_cfg("always")
+before_modes = len([r for r in records() if r["event"] == "amp_lock_mode" and r.get("account") == "example-org"])
 hammer("example-org", 6)
+after_modes = len([r for r in records() if r["event"] == "amp_lock_mode" and r.get("account") == "example-org"])
 check("amp_lock always API-key: calls are serialized", sum(1 for c in fake_calls() if c["ev"] == "OVERLAP") == 0)
+check("amp_lock mode logs when the persisted decision changes",
+      after_modes == before_modes + 1 and aw.kv_get("amp_lock_mode:example-org") == "locked",
+      (before_modes, after_modes, aw.kv_get("amp_lock_mode:example-org")))
 os.environ.pop("AMP_API_KEY_EXAMPLE_ORG", None); json.dump(LOCK_CFG_BASE, open(LOCK_CFG_PATH, "w")); aw.AMP_LOCK_MODE_SEEN.clear()
 
 # ---------------------------------------------------------------- 5. report

@@ -649,6 +649,17 @@ def amp_lock_needed(acct, cfg=None):
         needed = True
     try:
         with _AMP_LOCK_MODE_SEEN_LOCK:
+            # Seed the process-local cache from the durable decision when a
+            # daemon has just started.  This keeps an unchanged auth/config
+            # decision from emitting a duplicate mode event after restart,
+            # while still comparing the freshly resolved decision below so a
+            # changed auth mode (or a fail-closed lookup) is recorded.
+            if acct not in AMP_LOCK_MODE_SEEN:
+                persisted = kv_get("amp_lock_mode:" + acct)
+                if persisted == "locked":
+                    AMP_LOCK_MODE_SEEN[acct] = True
+                elif persisted == "concurrent":
+                    AMP_LOCK_MODE_SEEN[acct] = False
             previous = AMP_LOCK_MODE_SEEN.get(acct)
             if previous != needed:
                 AMP_LOCK_MODE_SEEN[acct] = needed

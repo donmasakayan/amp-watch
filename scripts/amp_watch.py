@@ -3042,7 +3042,7 @@ def cmd_continue(a):
     msg = read_prompt(a)
     now = choice == "steer"
     cfg_now = load_cfg()
-    model = resolve_account_default(cfg_now, acct, "default_model", getattr(a, "model", None))
+    model = _nonblank_string(getattr(a, "model", None))
     allowed = [str(x).strip() for x in (cfg_now.get("allowed_models") or []) if str(x).strip()]
     if model and allowed and model not in allowed:
         sys.exit(f"model {model!r} is not in allowed_models")

@@ -59,9 +59,9 @@ python3 "$AMP_WATCH_ROOT/scripts/render_skill.py" \
 | `orb_provider` | Optional Amp orb provider name | `""` |
 | `title_prefixes` | Optional title prefixes by caller or account | `{}` |
 | `allowed_models` | Model names accepted by `start` and `continue` | `[]` |
-| `default_model` | Optional model passed when `start` or `continue` has no `--model` | `""` |
+| `default_model` | Optional model passed when `start` has no `--model` | `""` |
 
-`account_defaults` is keyed by the slugged account name. Each entry may contain `orb_provider`, `default_model`, or both. For either setting, an explicit nonblank command-line flag wins, followed by the account entry, the global setting, and an empty value. Blank or malformed account entries are ignored. The example leaves the global `orb_provider` and `default_model` empty, so adding no account defaults keeps existing behavior.
+`account_defaults` is keyed by the slugged account name. Each entry may contain `orb_provider`, `default_model`, or both. For `start`, an explicit nonblank command-line flag wins, followed by the account entry, the global setting, and an empty value. `continue` uses only a nonblank explicit `--model` and ignores account and global `default_model` values. Blank or malformed account entries are ignored. The example leaves the global `orb_provider` and `default_model` empty, so adding no account defaults keeps existing behavior.
 
 ```json
 "account_defaults": {
@@ -76,7 +76,7 @@ Policy controls belong in the nested `policy` object. A top-level copy is accept
 
 Each permission rule uses one caller selector and an account list:
 
-`start` omits `--model` unless the command supplies `--model` or a resolved `default_model` is nonempty. `start --mode` keeps the existing behavior and suppresses model selection. `continue` accepts `--model` and uses the same resolution order when it sends through `amp threads continue`; the model flag is placed before `-x` or `-ox`. Orb providers apply to orb starts only. A successful send-now steer does not pass a model or provider. If steering falls back to `amp threads continue`, it uses the resolved model. The deprecated top-level `model` key is accepted for one migration window with a warning. When `allowed_models` is nonempty, the selected model must be listed there.
+`start` omits `--model` unless the command supplies `--model` or a resolved `default_model` is nonempty. `start --mode` keeps the existing behavior and suppresses model selection. `continue` accepts `--model` and passes it to `amp threads continue` only when the value is nonblank; the model flag is placed before `-x` or `-ox`. Orb providers apply to orb starts only. A successful send-now steer does not pass a model or provider. If steering falls back to `amp threads continue`, it keeps the explicit model. The deprecated top-level `model` key is accepted for one migration window with a warning. When `allowed_models` is nonempty, the selected model must be listed there.
 
 ```json
 {

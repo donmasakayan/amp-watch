@@ -228,7 +228,7 @@ check("blank globals omit model and orb provider", code == 0 and ox
       and "--model" not in ox[0][1] and "--orb-provider" not in ox[0][1], (code, ox, err))
 json.dump(cfg_saved, open(cfg_path, "w"))
 
-# Continue resolves its model before the send flag and never adds an orb provider.
+# Continue uses only an explicit model before the send flag and never adds an orb provider.
 cfg_continue = dict(cfg_saved)
 cfg_continue["account_defaults"] = {"example-org": {"default_model": "generic/model-v1"}}
 cfg_continue["default_model"] = "generic/model-v2"
@@ -265,8 +265,13 @@ check("continue explicit model is before -ox", code == 0 and cont and cont[0][1]
 AMPCALLS.clear()
 code, out, err = continue_cmd()
 cont = [c for c in AMPCALLS if c[1][:2] == ["threads", "continue"]]
-check("continue uses account model default before -ox", code == 0 and cont and "generic/model-v1" in cont[0][1]
-      and "--orb-provider" not in cont[0][1], (code, cont, err))
+check("continue does not inject account or global model defaults", code == 0 and cont
+      and "--model" not in cont[0][1] and "generic/model-v1" not in cont[0][1]
+      and "generic/model-v2" not in cont[0][1] and "--orb-provider" not in cont[0][1], (code, cont, err))
+AMPCALLS.clear()
+code, out, err = continue_cmd(model="  ")
+cont = [c for c in AMPCALLS if c[1][:2] == ["threads", "continue"]]
+check("continue ignores a blank explicit model", code == 0 and cont and "--model" not in cont[0][1], (code, cont, err))
 AMPCALLS.clear()
 code, out, err = continue_cmd(model="generic/model-v3", steer=True, queue=False)
 cont = [c for c in AMPCALLS if c[1][:2] == ["threads", "continue"]]
@@ -285,7 +290,11 @@ check("start dry-run reports resolved model and provider", code == 0 and "model=
       and "orb_provider=workspace-test-orbs" in out and not AMPCALLS, (code, out, err, AMPCALLS))
 AMPCALLS.clear()
 code, out, err = continue_cmd(dry=True)
-check("continue dry-run reports resolved model and no provider", code == 0 and "model=generic/model-v1" in out
+check("continue dry-run reports no model default and no provider", code == 0 and "model=<none>" in out
+      and "orb_provider=<none>" in out and not AMPCALLS, (code, out, err, AMPCALLS))
+AMPCALLS.clear()
+code, out, err = continue_cmd(model="generic/model-v3", dry=True)
+check("continue dry-run reports the explicit model", code == 0 and "model=generic/model-v3" in out
       and "orb_provider=<none>" in out and not AMPCALLS, (code, out, err, AMPCALLS))
 
 cfg_restrict_continue = dict(cfg_continue)
@@ -294,8 +303,8 @@ cfg_restrict_continue["default_model"] = "generic/model-v2"
 cfg_restrict_continue["allowed_models"] = ["generic/model-v1"]
 json.dump(cfg_restrict_continue, open(cfg_path, "w"))
 AMPCALLS.clear()
-code, out, err = continue_cmd()
-check("continue rejects resolved model outside allowed_models", code != 0 and not AMPCALLS, (code, out, err))
+code, out, err = continue_cmd(model="generic/model-v2")
+check("continue rejects explicit model outside allowed_models", code != 0 and not AMPCALLS, (code, out, err))
 json.dump(cfg_continue, open(cfg_path, "w"))
 
 # A successful send-now operation does not invoke `amp threads continue`, so it gets no model/provider argv.
@@ -306,6 +315,18 @@ AMPCALLS.clear()
 code, out, err = continue_cmd(model="generic/model-v3", steer=True, queue=False)
 check("successful send-now steer does not pass model or provider", code == 0 and not AMPCALLS and "SENT NOW" in out,
       (code, out, err, AMPCALLS))
+aw.sendnow_plan, aw.send_now = old_sendnow_plan, old_send_now
+
+old_sendnow_plan, old_send_now = aw.sendnow_plan, aw.send_now
+aw.sendnow_plan = lambda cfg, snapshot: ("steer", "fixture send-now")
+aw.send_now = lambda acct, tid, msg: {"result": "not-attempted", "detail": "fixture send-now unavailable"}
+AMPCALLS.clear()
+code, out, err = continue_cmd(steer=True, queue=False)
+cont = [c for c in AMPCALLS if c[1][:2] == ["threads", "continue"]]
+check("send-now fallback without a model omits account and global defaults", code == 0 and cont
+      and "--model" not in cont[0][1] and "generic/model-v1" not in cont[0][1]
+      and "generic/model-v2" not in cont[0][1] and "QUEUED (steer fell back to queue)" in out,
+      (code, cont, out, err))
 aw.sendnow_plan, aw.send_now = old_sendnow_plan, old_send_now
 aw.snapshot, aw.check_access = old_snapshot, old_access
 aw.subscribe_after, aw.stall_resolve = old_subscribe, old_resolve
